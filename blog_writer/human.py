@@ -72,16 +72,26 @@ def move_and_click(page: Page, selector: str, log=print) -> bool:
     칸을 못 찾거나 화면 밖이면 False 를 돌려준다 — 그때는 부르는 쪽이
     평범한 클릭으로 돌아가면 된다. 엉뚱한 곳을 누르는 것보다 낫다.
     """
-    element = page.locator(selector).first
+    return click_locator(page, page.locator(selector).first, selector, log)
+
+
+def click_locator(page: Page, element, label: str = "", log=print, timeout: int = 10_000) -> bool:
+    """`move_and_click` 과 같되, **찾아 둔 자리(locator)** 를 받는다.
+
+    iframe 안의 요소(글쓰기 편집기가 `mainFrame` 안에 있다)나 글자로 골라낸 자리를
+    누를 때 쓴다. `page` 는 **맨 위 창**이어야 한다 — 창 위치·배율을 거기서 재기 때문이다.
+    Playwright 가 주는 `bounding_box` 는 iframe 안의 요소라도 맨 위 창 기준이라 그대로 맞는다.
+    """
+    label = label or "(이름 없음)"
     try:
-        element.wait_for(state="visible", timeout=10_000)
+        element.wait_for(state="visible", timeout=timeout)
         element.scroll_into_view_if_needed()
         box = element.bounding_box()
     except Exception as error:
-        log(f"     칸을 찾지 못했습니다 ({selector}): {type(error).__name__}")
+        log(f"     칸을 찾지 못했습니다 ({label}): {type(error).__name__}")
         return False
     if not box:
-        log(f"     칸이 화면에 없습니다 ({selector})")
+        log(f"     칸이 화면에 없습니다 ({label})")
         return False
 
     off_x, off_y, dpr = _frame_offset(page)

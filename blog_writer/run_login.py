@@ -34,6 +34,8 @@ import shutil
 import stat
 from pathlib import Path
 
+import human
+from blog_write import go_write
 from browser import launch, measure_ip, save_shot, to_pc
 
 from config import PROFILE_ROOT, Account, Profile, Settings
@@ -170,6 +172,25 @@ def run_account(
                 api.report_login(account, ok=(result == OK), profile=profile.name)
             except ZzikkoError as error:
                 say(f"     보고 실패: {error}")
+
+        # 로그인이 됐으면 블로그 탭을 거쳐 글쓰기까지 들어가 둔다.
+        # 글은 쓰지 않는다 — 제목 칸에 커서를 두고 멈춘다
+        if result == OK:
+            say(f"  {account.login_id}: 블로그 → 글쓰기로 들어갑니다")
+            page = context.pages[0] if context.pages else None
+            opened = go_write(context, page, log=say) if page is not None else None
+            if opened is None:
+                say(f"  {account.login_id}: 글쓰기 화면까지 가지 못했습니다")
+                path = save_shot(context, f"{account.login_id}-write-fail")
+                if path:
+                    say(f"     화면을 남겼습니다: {path}")
+                human.call_human()
+            else:
+                say(f"  {account.login_id}: 글쓰기 준비 완료 (제목 칸)")
+                if shot:
+                    path = save_shot(context, f"{account.login_id}-write")
+                    if path:
+                        say(f"     화면을 남겼습니다: {path}")
 
         if keep:
             hold(account.login_id)
