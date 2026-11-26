@@ -1,21 +1,25 @@
-"""네이버 메인 → **블로그 탭 → 글쓰기** 까지.
+"""네이버 메인 → **블로그 탭 → 글쓰기 → 글 적기** 까지.
 
 로그인이 끝나면 PC 화면에 있다. 거기서 사람이 하는 길을 그대로 간다.
 
-    www.naver.com → 블로그(바로가기) → 글쓰기 → 편집기
+    www.naver.com → 블로그(바로가기) → 글쓰기 → 편집기 → 제목·본문·사진
 
-주소를 바로 치고 들어가지 않는 이유: 로그인에서 보호조치가 걸리는 게 "너무 빠르고
-사람 같지 않다" 였다. 같은 이유로 여기서도 **보이는 것을 진짜 마우스로 누른다.**
+**옛 프로그램(`py/yong-prev/blog_auto_server_mix` 의 `func.writeBlog`)을 그대로
+옮긴 것이다.** 그게 실제로 돌았던 길이기 때문이다. 다만 멈출 만한 것들은 뺐다.
 
-⚠️ **네이버의 이 링크들은 평범한 왼쪽 클릭을 가로챈다.** 실측에서 보이는 자리를
+  - 끝이 없는 `while True` → 횟수·시간이 정해진 기다림으로
+  - `pg.alert('아이디 생성 체크하기!!')` 처럼 **중간에 사람을 묶어 두는 창** → 로그로
+  - `pg.press('F5')` 연타 → 안 함 (새로 고치면 쓰던 글이 날아간다)
+  - `focus_window('Chrome')` (창 제목으로 찾기) → 그 탭을 직접 앞으로
+  - `driver.close()` 로 탭 닫기 → 안 함 (어느 탭인지 잃어버린다)
+
+⚠️ **네이버의 링크들은 평범한 왼쪽 클릭을 가로챈다.** 실측에서 보이는 자리를
    정확히 눌러도(가린 것도 없고 `elementFromPoint` 도 그 링크였다) 아무 일도
-   일어나지 않았고, **ctrl+클릭은 됐다.** 그래서 누르는 일은 전부 `_open_link` 로
-   묶어서 클릭 → ctrl+클릭 → 주소 순으로 내려간다. 사람도 링크를 새 탭으로 열 때
-   ctrl+클릭을 하므로 어색한 동작은 아니다.
+   일어나지 않았고, **ctrl+클릭은 됐다.** 그래서 누르는 일은 `_open_link` 로 묶어
+   클릭 → ctrl+클릭 → 주소 순으로 내려간다.
 
-편집기는 `mainFrame` **iframe 안**에 있다. 이걸 모르면 아무 선택자도 안 잡힌다.
-
-⚠️ **글은 쓰지 않는다.** 제목 칸에 커서를 두고 끝낸다 — 무엇을 쓸지는 다음 일이다.
+⚠️ 편집기는 `mainFrame` **iframe 안**에 있다. 이걸 모르면 아무 선택자도 안 잡힌다.
+⚠️ **완료(발행)는 누르지 않는다.** 적은 상태로 두고 사람이 보고 결정한다.
 """
 from __future__ import annotations
 
@@ -47,16 +51,31 @@ WRITE_FRAME = "mainFrame"
 # 글쓰기 페이지 주소에 들어가는 표. 중간에 넘어가는 주소도 있어서 여러 개 본다
 WRITE_URL_MARKS = ("GoBlogWrite", "postwrite", "PostWriteForm", "Redirect=Write")
 # 글쓰기 페이지에만 있는 로고. ⚠️ 클래스 이름에 섞인 글자가 붙어 있어서 네이버가
-# 배포할 때마다 바뀔 수 있다 — 그래서 이것만 믿지 않고 주소·제목 칸과 같이 본다
+# 배포할 때마다 바뀔 수 있다 — 그래서 이것만 믿지 않고 주소·글 블록과 같이 본다
 WRITE_LOGO = ".logo__xhwq4"
+
+# ⚠️ **제목과 본문은 이 블록의 순서로 잡는다.** 옛 프로그램이 그렇게 해서 돌았다 —
+#    `writeArea[0]` 이 제목, `writeArea[1]` 이 본문이다. 제목 칸을 바로 찾으려 하면
+#    껍데기만 잡혀서 커서가 안 들어간다(그래서 글이 하나도 안 써졌다).
+COMPONENT = ".se-component-content"
+TITLE_INDEX = 0
+BODY_INDEX = 1
 TITLE_AREA = ".se-section-documentTitle"
-BODY_AREA = ".se-component-content"
+
+IMAGE_BUTTON = ".se-image-toolbar-button"
+# 본문에 들어간 사진 한 장 (들어갔는지 세어 본다)
+IMAGE_BLOCK = ".se-component.se-image"
 # 처음 들어가면 뜨는 도움말 패널
 HELP_CLOSE = ".se-help-panel-close-button"
 # "작성 중인 글이 있습니다" — 불러오지 않는다(취소)
 DRAFT_CANCEL = ".se-popup-button-cancel"
+# 사진 올리다 터졌을 때 뜨는 확인 버튼
+IMG_ERROR_CONFIRM = ".se-popup-button.se-popup-button-confirm"
+# 글자 사이 쉼(ms). 옛 프로그램의 `keyboard.write(delay=0.05)` 와 같은 속도
+TYPE_DELAY = 50
 
 
+# ── 자리 찾기·누르기 ─────────────────────────────────────
 def _visible(locator, timeout: float = 15.0) -> bool:
     try:
         locator.wait_for(state="visible", timeout=int(timeout * 1000))
@@ -65,6 +84,52 @@ def _visible(locator, timeout: float = 15.0) -> bool:
         return False
 
 
+def _click(page: Page, locator, label: str, log: LogFn) -> bool:
+    """진짜 마우스로 누르고, 못 하면 평범한 클릭으로."""
+    if human.click_locator(page, locator, label, log):
+        return True
+    try:
+        locator.click(timeout=8000)
+        human.rest(0.4, 1.0)
+        return True
+    except Exception as error:
+        log(f"     {label} 을 누르지 못했습니다 ({type(error).__name__})")
+        return False
+
+
+def _key(page: Page, *keys: str) -> None:
+    """엔터·Esc 처럼 **글 모양을 잡는 키**는 브라우저에게 직접 시킨다.
+
+    ⚠️ pyautogui 는 운영체제에서 **앞에 있는 창**으로 키를 보낸다. 창이 뒤로 밀려
+    있으면 엉뚱한 프로그램에 꽂힌다. 글 쓰는 동안은 흉내보다 **들어가는 게** 중요하다.
+    """
+    try:
+        page.keyboard.press("+".join(keys))
+    except Exception:
+        pass
+    human.rest(0.4, 1.0)
+
+
+def _pick(page: Page, selector: str, text: str, index: int, log: LogFn):
+    """그 메뉴 하나를 고른다 — **글자로 먼저, 안 되면 순서로.**
+
+    글자로 고르는 게 먼저인 이유: 네이버가 메뉴를 하나 끼워 넣으면 순서가 밀려
+    엉뚱한 것을 누르게 된다. 다만 글자가 바뀌거나 아이콘 글자가 섞여 들어오는
+    경우도 있어서, 못 찾으면 순서로 내려간다.
+    """
+    items = page.locator(selector)
+    exact = items.filter(has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")).first
+    if exact.count():
+        return exact
+    loose = items.filter(has_text=text).first
+    if loose.count():
+        log(f"     '{text}' 를 글자 일부로 찾았습니다")
+        return loose
+    log(f"     '{text}' 를 글자로 못 찾아 {index + 1}번째로 고릅니다")
+    return items.nth(index)
+
+
+# ── 탭 잡기 ──────────────────────────────────────────────
 def _describe(page: Page) -> str:
     """탭 하나를 한 줄로. **어느 탭에서 일하고 있는지 로그에 남기려고** 쓴다."""
     try:
@@ -85,7 +150,7 @@ def _is_write_page(page: Page) -> bool:
     그때그때 다르고 중간에 넘어가는 주소도 있다.
       1. 주소에 글쓰기 표가 있다
       2. 글쓰기 페이지에만 있는 로고가 있다
-      3. `mainFrame` 안에 제목 칸이 있다 (제일 확실하다)
+      3. `mainFrame` 안에 글 블록이 있다 (제일 확실하다)
     """
     url = (page.url or "").lower()
     if any(mark.lower() in url for mark in WRITE_URL_MARKS):
@@ -98,14 +163,14 @@ def _is_write_page(page: Page) -> bool:
     frame = page.frame(name=WRITE_FRAME)
     if frame is not None:
         try:
-            if frame.locator(TITLE_AREA).count():
+            if frame.locator(COMPONENT).count() or frame.locator(TITLE_AREA).count():
                 return True
         except Exception:
             pass
     return False
 
 
-def _find_tab(context: BrowserContext, test, log: LogFn = None) -> Page | None:
+def _find_tab(context: BrowserContext, test) -> Page | None:
     """**이미 열려 있는** 탭 중에서 찾는다.
 
     ⚠️ 이게 없어서 탭을 두 번 띄웠다. 눌러서 열렸는데도 "새로 생긴 탭" 만 보고
@@ -142,25 +207,6 @@ def _settle(context: BrowserContext, test, timeout: float = 10.0) -> Page | None
         if time.time() >= deadline:
             return None
         time.sleep(0.5)
-
-
-def _pick(page: Page, selector: str, text: str, index: int, log: LogFn):
-    """그 메뉴 하나를 고른다 — **글자로 먼저, 안 되면 순서로.**
-
-    글자로 고르는 게 먼저인 이유: 네이버가 메뉴를 하나 끼워 넣으면 순서가 밀려
-    엉뚱한 것을 누르게 된다. 다만 글자가 바뀌거나 아이콘 글자가 섞여 들어오는
-    경우도 있어서, 못 찾으면 순서로 내려간다.
-    """
-    items = page.locator(selector)
-    exact = items.filter(has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")).first
-    if exact.count():
-        return exact
-    loose = items.filter(has_text=text).first
-    if loose.count():
-        log(f"     '{text}' 를 글자 일부로 찾았습니다")
-        return loose
-    log(f"     '{text}' 를 글자로 못 찾아 {index + 1}번째로 고릅니다")
-    return items.nth(index)
 
 
 def _open_link(context: BrowserContext, page: Page, locator, label: str, test, log: LogFn) -> Page | None:
@@ -267,6 +313,7 @@ def open_write(context: BrowserContext, page: Page, log: LogFn = print) -> Page 
     return editor
 
 
+# ── 편집기 ───────────────────────────────────────────────
 def _frame(page: Page, timeout: float = 30.0) -> Frame | None:
     """편집기가 들어 있는 `mainFrame` 을 기다린다."""
     deadline = time.time() + timeout
@@ -278,109 +325,12 @@ def _frame(page: Page, timeout: float = 30.0) -> Frame | None:
     return None
 
 
-def ready_editor(page: Page, log: LogFn = print) -> Frame | None:
-    """편집기를 **글 쓸 수 있는 상태**로 만든다.
-
-    들어가면 도움말 패널과 "작성 중인 글" 안내가 끼어든다. 둘을 치우고 제목 칸에
-    커서를 둔다. 제목이 눌리면 준비가 끝난 것으로 본다.
-
-    ⚠️ 편집기는 `mainFrame` **안**이지만, 마우스 좌표는 **맨 위 창** 기준으로 재야
-    한다. 그래서 `click_locator` 에 넘기는 페이지는 늘 `page`(편집기 탭)다.
-    """
-    log(f"     글 쓸 탭: {_describe(page)}")
-    if not _is_write_page(page):
-        log("     !! 이 탭은 글쓰기 페이지로 보이지 않습니다")
-
-    frame = _frame(page)
-    if frame is None:
-        # 어느 프레임들이 있는지 적어 둔다 — 다음 번에 맞출 때 쓴다
-        names = ", ".join((f.name or "(이름 없음)") for f in page.frames)
-        log(f"     편집기({WRITE_FRAME})를 찾지 못했습니다. 지금 주소: {page.url[:70]}")
-        log(f"     이 탭의 프레임들: {names}")
-        return None
-    log(f"     {WRITE_FRAME} 안으로 들어왔습니다: {(frame.url or '')[:70]}")
-    human.rest(1.5, 2.5)
-
-    # "작성 중인 글이 있습니다" — 불러오지 않는다. 지난 글이 섞이면 안 된다
-    draft = frame.locator(DRAFT_CANCEL).first
-    if _visible(draft, 4):
-        log("     작성 중인 글 안내 — 취소를 누릅니다")
-        if not human.click_locator(page, draft, "작성 중인 글 취소", log):
-            draft.click()
-        human.rest(0.8, 1.6)
-
-    # 도움말 패널 닫기
-    helper = frame.locator(HELP_CLOSE).first
-    if _visible(helper, 4):
-        log("     도움말 패널을 닫습니다")
-        if not human.click_locator(page, helper, "도움말 닫기", log):
-            helper.click()
-        human.rest(0.8, 1.6)
-
-    if not _visible(frame.locator(TITLE_AREA).first, 15):
-        log(f"     제목 칸({TITLE_AREA})이 안 보입니다")
-        _editor_report(frame, log)
-        return None
-
-    # 껍데기가 아니라 **글이 실제로 들어가는 자리**를 누른다
-    log("     제목 칸을 누릅니다")
-    title = _editable(frame, TITLE_AREA)
-    if not human.click_locator(page, title, "제목 칸", log):
-        try:
-            title.click(timeout=8000)
-        except Exception as error:
-            log(f"     제목 칸을 누르지 못했습니다 ({type(error).__name__})")
-    human.rest(1.0, 2.0)
-    return frame
-
-
-def go_write(context: BrowserContext, page: Page, log: LogFn = print) -> tuple[Page, Frame] | None:
-    """메인 → 블로그 → 글쓰기 → 제목 칸까지 한 번에.
-
-    끝나면 `(편집기 탭, mainFrame)`. 어디서든 막히면 None — 그때는 부르는 쪽이
-    화면을 남기고 사람을 부른다.
-    """
-    blog = enter_blog_tab(context, page, log)
-    editor = open_write(context, blog, log)
-    if editor is None:
-        return None
-    frame = ready_editor(editor, log)
-    if frame is None:
-        return None
-    return editor, frame
-
-
-# ── 글 쓰기 ───────────────────────────────────────────────
-# 위쪽 도구줄의 사진 버튼. 누르면 파일 고르는 창이 뜬다
-IMAGE_BUTTON = ".se-image-toolbar-button"
-# 본문에 들어간 사진 한 장 (들어갔는지 세어 본다)
-IMAGE_BLOCK = ".se-component.se-image"
-
-
 def _doc_text(frame: Frame) -> str:
-    """편집기 안의 글 전체. **넣은 게 정말 들어갔는지 세는 데 쓴다.**"""
+    """편집기 안의 글 전체. **적은 게 정말 들어갔는지 세는 데 쓴다.**"""
     try:
         return frame.locator("body").inner_text(timeout=3000) or ""
     except Exception:
         return ""
-
-
-def _editable(frame: Frame, within: str):
-    """그 구역 안의 **진짜 글 넣는 자리**를 찾는다.
-
-    ⚠️ `.se-section-documentTitle` 같은 건 구역을 감싸는 껍데기다. 가운데를 눌러도
-    여백에 꽂혀서 커서가 안 들어갈 수 있다. 글이 실제로 들어가는 건 그 안의
-    `contenteditable` 요소라서, 클래스 이름 대신 그걸로 찾는다 — 네이버가
-    클래스를 바꿔도 `contenteditable` 은 그대로다.
-    """
-    for selector in (f'{within} [contenteditable="true"]', f"{within} .se-text-paragraph", within):
-        found = frame.locator(selector).first
-        try:
-            if found.count():
-                return found
-        except Exception:
-            pass
-    return frame.locator(within).first
 
 
 def _editor_report(frame: Frame, log: LogFn) -> None:
@@ -388,11 +338,12 @@ def _editor_report(frame: Frame, log: LogFn) -> None:
     try:
         info = frame.evaluate(
             """() => ({
+                components: document.querySelectorAll('.se-component-content').length,
+                titleSection: document.querySelectorAll('.se-section-documentTitle').length,
                 editables: Array.from(document.querySelectorAll('[contenteditable="true"]'))
-                    .slice(0, 6).map(e => String(e.className || e.tagName).slice(0, 60)),
-                hasTitleSection: !!document.querySelector('.se-section-documentTitle'),
+                    .slice(0, 6).map(e => String(e.className || e.tagName).slice(0, 50)),
                 focused: document.activeElement
-                    ? String(document.activeElement.className || document.activeElement.tagName).slice(0, 60)
+                    ? String(document.activeElement.className || document.activeElement.tagName).slice(0, 50)
                     : null,
                 textLen: (document.body.innerText || '').length,
             })"""
@@ -402,90 +353,12 @@ def _editor_report(frame: Frame, log: LogFn) -> None:
         log(f"     편집기 속을 못 읽었습니다 ({type(error).__name__})")
 
 
-def _key(page: Page, *keys: str) -> None:
-    """엔터·Esc 처럼 **글 모양을 잡는 키**는 브라우저에게 직접 시킨다.
-
-    ⚠️ pyautogui 는 운영체제에서 **앞에 있는 창**으로 키를 보낸다. 창이 뒤로
-    밀려 있으면 엉뚱한 프로그램에 꽂힌다. 로그인 칸은 사람 흉내가 중요해서
-    그 위험을 안고 갔지만, 글 쓰는 동안의 엔터는 흉내보다 **들어가는 게** 중요하다.
-    """
-    try:
-        page.keyboard.press("+".join(keys))
-    except Exception:
-        pass
-    human.rest(0.4, 1.0)
-
-
-def _type_into(page: Page, frame: Frame, target, text: str, label: str, log: LogFn) -> bool:
-    """그 자리에 글을 넣고 **정말 들어갔는지 확인한다.** 안 들어가면 다른 길로.
-
-    1. 진짜 마우스로 누르고 클립보드 붙여넣기 (사람과 같은 길)
-    2. 안 들어갔으면 브라우저에게 직접 넣게 한다 — pyautogui 는 창이 앞에
-       없으면 글자를 엉뚱한 데 보내므로, 그때 글이 하나도 안 들어간다
-    """
-    before = len(_doc_text(frame))
-    if target is not None:
-        if not human.click_locator(page, target, label, log):
-            try:
-                target.click(timeout=8000)
-            except Exception as error:
-                log(f"     {label} 을 누르지 못했습니다 ({type(error).__name__})")
-        human.rest(0.5, 1.2)
-
-    human.paste_append(text)
-    if len(_doc_text(frame)) > before:
-        return True
-
-    log(f"     붙여넣기가 안 먹었습니다 ({label}). 직접 넣어 봅니다")
-    try:
-        page.keyboard.insert_text(text)
-    except Exception as error:
-        log(f"     직접 넣기도 안 됐습니다 ({type(error).__name__})")
-        _editor_report(frame, log)
-        return False
-    human.rest(0.4, 1.0)
-    if len(_doc_text(frame)) > before:
-        return True
-
-    log(f"     글자가 들어가지 않았습니다 ({label})")
-    _editor_report(frame, log)
-    return False
-
-
-def _body_target(frame: Frame):
-    """본문에서 **커서를 되돌릴 자리.**
-
-    ⚠️ 사진을 넣고 나면 커서가 글에서 빠져 있다(사진 버튼이 가져갔다). 그 상태로
-    `Ctrl+End` → `Enter` 를 쳐도 아무 데도 안 꽂혀서, 다음 문단이 앞 문단 뒤에
-    그대로 붙어 버린다. 그래서 **먼저 본문을 한 번 누른다.**
-
-    사진 블록 안은 피한다 — 제목이 첫 글 자리라 본문은 뒤쪽에서 찾되,
-    사진 블록에 들어가 있는 건 건너뛴다.
-    """
-    editables = frame.locator('[contenteditable="true"]')
-    try:
-        count = editables.count()
-    except Exception:
-        count = 0
-    for index in range(count - 1, -1, -1):
-        candidate = editables.nth(index)
-        try:
-            if not candidate.evaluate("e => !!e.closest('.se-component.se-image')"):
-                return candidate
-        except Exception:
-            continue
-    if count:
-        return editables.last
-    return frame.locator(BODY_AREA).last
-
-
 def _caret_in_image(frame: Frame) -> bool:
     """지금 커서가 **사진 블록 안**에 있는지.
 
-    ⚠️ 여기서 `Enter` 를 치면 안 된다. 실측으로 사진 블록 안에서 엔터를 치면
+    ⚠️ 거기서 `Enter` 를 치면 안 된다. 실측으로 사진 블록 안에서 엔터를 치면
     **그 블록이 둘로 쪼개져서** 사진이 한 장 더 생긴 것처럼 보였다(1장 → 2장).
-    브라우저의 contenteditable 이 원래 그렇게 동작한다. 사진 뒤에는 편집기가
-    빈 문단을 하나 두므로, 그럴 때는 엔터 없이 그냥 적으면 된다.
+    브라우저의 contenteditable 이 원래 그렇게 동작한다.
     """
     try:
         return bool(
@@ -503,31 +376,165 @@ def _caret_in_image(frame: Frame) -> bool:
         return False
 
 
-def append_text(page: Page, frame: Frame, text: str, log: LogFn = print, new_line: bool = True) -> bool:
-    """글 **맨 끝에** 한 문단 더 적는다. 들어갔는지 확인하고 돌려준다.
+def _dismiss(page: Page, frame: Frame, log: LogFn) -> None:
+    """끼어드는 것들을 치운다. **있을 때만** 누른다.
 
-    ⚠️ `human.paste` 가 아니다. 편집기에서 `ctrl+a` 는 칸 하나가 아니라 글 전체를
-    고르므로, 앞서 쓴 제목·사진이 통째로 날아간다.
+    옛 프로그램은 이걸 끝없는 `while True` 안에서 계속 눌렀다. 없으면 지나가야 한다.
     """
-    human.focus_window(page)
-    if new_line:
-        _key(page, "Escape")  # 사진 설명 칸 같은 데서 빠져나온다
-        # 커서를 본문으로 되돌린다 — 이걸 빼면 다음 문단이 앞 문단에 붙는다
-        target = _body_target(frame)
-        if not human.click_locator(page, target, "본문", log):
-            try:
-                target.click(timeout=8000)
-            except Exception as error:
-                log(f"     본문을 누르지 못했습니다 ({type(error).__name__})")
-        human.rest(0.4, 1.0)
-        _key(page, "Control", "End")  # 글 맨 끝으로
-        # 사진 블록 안에서 엔터를 치면 그 블록이 쪼개진다. 그때는 치지 않는다
-        if _caret_in_image(frame):
-            log("     커서가 사진 안에 있어 엔터는 건너뜁니다")
-        else:
-            _key(page, "Enter")
-    log(f"     글을 적습니다: {text[:20]}...")
-    return _type_into(page, frame, None, text, "본문", log)
+    for selector, name in (
+        (DRAFT_CANCEL, "작성 중인 글 안내 취소"),
+        (HELP_CLOSE, "도움말 닫기"),
+        (IMG_ERROR_CONFIRM, "사진 오류 확인"),
+    ):
+        box = frame.locator(selector).first
+        if _visible(box, 2):
+            log(f"     {name}")
+            _click(page, box, name, log)
+
+
+def _type(page: Page, frame: Frame, text: str, label: str, log: LogFn) -> bool:
+    """글자를 **한 자씩 친다.** 옛 프로그램의 `keyboard.write(delay=0.05)` 와 같은 길.
+
+    ⚠️ 붙여넣기(ctrl+v)가 아니다. 그건 pyautogui 가 운영체제에서 **앞에 있는 창**
+    으로 보내는 것이라, 창이 뒤로 밀려 있으면 글이 하나도 안 들어갔다. 브라우저가
+    직접 치게 하면 창이 어디 있든 들어간다. 사람 흉내도 한 자씩 치는 쪽이 더 낫다.
+
+    치고 나서 **글 길이가 늘었는지 확인한다** — 안 늘었으면 커서가 글에 없는 것이다.
+    """
+    before = len(_doc_text(frame))
+    try:
+        page.keyboard.type(text, delay=TYPE_DELAY)
+    except Exception as error:
+        log(f"     {label}: 치지 못했습니다 ({type(error).__name__})")
+        return False
+    human.rest(0.4, 1.0)
+    if len(_doc_text(frame)) > before:
+        return True
+    log(f"     {label}: 글자가 들어가지 않았습니다")
+    _editor_report(frame, log)
+    return False
+
+
+def _focus_is_editable(frame: Frame) -> bool:
+    """지금 커서가 **글 넣을 수 있는 자리**에 있는지."""
+    try:
+        return bool(
+            frame.evaluate(
+                """() => {
+                    const node = document.activeElement;
+                    return !!(node && (node.isContentEditable
+                        || node.tagName === 'INPUT' || node.tagName === 'TEXTAREA'));
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def _click_into(page: Page, frame: Frame, box, label: str, log: LogFn) -> bool:
+    """그 칸을 누르고 **커서가 정말 들어갔는지 확인한다.**
+
+    ⚠️ `.se-component-content` 는 글을 감싸는 **틀**이다. 가운데를 눌러도 여백에
+    꽂히면 커서가 안 들어가고, 그 뒤로 치는 글자가 전부 허공으로 간다
+    (실측에서 본문이 이렇게 통째로 비었다). 그래서 세 단으로 내려간다.
+      1. 그 칸을 누른다 (옛 프로그램과 같은 길)
+      2. 커서가 안 들어갔으면 그 **안쪽** 글 자리를 누른다
+      3. 그래도 안 되면 브라우저에게 커서를 넣게 한다
+    """
+    _click(page, box, label, log)
+    if _focus_is_editable(frame):
+        return True
+
+    inner = box.locator('[contenteditable="true"], .se-text-paragraph').first
+    try:
+        if inner.count():
+            log(f"     {label}: 커서가 안 들어가 안쪽을 누릅니다")
+            _click(page, inner, f"{label} 안쪽", log)
+            if _focus_is_editable(frame):
+                return True
+    except Exception:
+        pass
+
+    for target in (inner, box):
+        try:
+            if not target.count():
+                continue
+            target.evaluate(
+                """(node) => {
+                    const spot = node.isContentEditable
+                        ? node : node.querySelector('[contenteditable="true"]');
+                    if (spot) spot.focus();
+                }"""
+            )
+            if _focus_is_editable(frame):
+                log(f"     {label}: 커서를 직접 넣었습니다")
+                return True
+        except Exception:
+            continue
+
+    log(f"     {label}: 커서를 넣지 못했습니다")
+    _editor_report(frame, log)
+    return False
+
+
+def _title_box(frame: Frame):
+    """제목 칸. **첫 블록 안**의 제목 구역이다 (옛 프로그램과 같은 길)."""
+    areas = frame.locator(COMPONENT)
+    inner = areas.nth(TITLE_INDEX).locator(TITLE_AREA).first
+    try:
+        if inner.count():
+            return inner
+    except Exception:
+        pass
+    return areas.nth(TITLE_INDEX)
+
+
+def _body_box(frame: Frame):
+    """본문. 옛 프로그램의 `writeArea[1]`. 블록이 하나뿐이면 마지막 것."""
+    areas = frame.locator(COMPONENT)
+    try:
+        if areas.count() > BODY_INDEX:
+            return areas.nth(BODY_INDEX)
+    except Exception:
+        pass
+    return areas.last
+
+
+def ready_editor(page: Page, log: LogFn = print) -> Frame | None:
+    """편집기를 **글 쓸 수 있는 상태**로 만든다.
+
+    옛 프로그램의 순서를 그대로 옮겼다 — 첫 블록을 눌러 틀 안으로 들어가고,
+    끼어드는 것들을 치우고, 제목 칸을 누른다. `while True` 와 F5 연타는 뺐다.
+    """
+    log(f"     글 쓸 탭: {_describe(page)}")
+    if not _is_write_page(page):
+        log("     !! 이 탭은 글쓰기 페이지로 보이지 않습니다")
+
+    frame = _frame(page)
+    if frame is None:
+        names = ", ".join((f.name or "(이름 없음)") for f in page.frames)
+        log(f"     편집기({WRITE_FRAME})를 찾지 못했습니다. 지금 주소: {page.url[:70]}")
+        log(f"     이 탭의 프레임들: {names}")
+        return None
+    log(f"     {WRITE_FRAME} 안으로 들어왔습니다: {(frame.url or '')[:70]}")
+    human.rest(1.5, 2.5)
+
+    areas = frame.locator(COMPONENT)
+    if not _visible(areas.first, 20):
+        log(f"     글 블록({COMPONENT})이 안 보입니다")
+        _editor_report(frame, log)
+        return None
+    try:
+        log(f"     글 블록 {areas.count()}개를 찾았습니다")
+    except Exception:
+        pass
+
+    # 옛 프로그램처럼 첫 블록을 눌러 틀 안으로 들어간다 (끼어드는 것 치우고 한 번 더)
+    _click(page, areas.nth(TITLE_INDEX), "글 틀", log)
+    _dismiss(page, frame, log)
+    _click_into(page, frame, _title_box(frame), "제목 칸", log)
+    human.rest(1.0, 2.0)
+    return frame
 
 
 def insert_image(page: Page, frame: Frame, path, log: LogFn = print) -> bool:
@@ -535,10 +542,8 @@ def insert_image(page: Page, frame: Frame, path, log: LogFn = print) -> bool:
 
     ⚠️ 파일 고르는 창은 **운영체제 창**이라 마우스로 다룰 수 없다. 옛 프로그램은
     경로를 붙여넣고 엔터를 쳤는데, 창이 늦게 뜨면 엉뚱한 데 글자가 꽂혔다.
-    여기서는 Playwright 가 그 창을 가로채서 파일을 직접 건넨다(`expect_file_chooser`).
-    사람 흉내가 깨지는 자리지만, 애초에 사람도 보지 못하는 창이다.
+    여기서는 Playwright 가 그 창을 가로채 파일을 직접 건넨다.
     """
-    human.focus_window(page)
     button = frame.locator(IMAGE_BUTTON).first
     if not _visible(button, 10):
         log(f"     사진 버튼({IMAGE_BUTTON})이 안 보입니다")
@@ -549,7 +554,7 @@ def insert_image(page: Page, frame: Frame, path, log: LogFn = print) -> bool:
     try:
         with page.expect_file_chooser(timeout=20000) as caught:
             if not human.click_locator(page, button, "사진 버튼", log):
-                button.click()
+                button.click(timeout=8000)
         caught.value.set_files(str(path))
     except Exception as error:
         log(f"     파일 고르는 창이 안 떴습니다 ({type(error).__name__})")
@@ -561,10 +566,27 @@ def insert_image(page: Page, frame: Frame, path, log: LogFn = print) -> bool:
         if frame.locator(IMAGE_BLOCK).count() > had:
             log("     사진이 들어갔습니다")
             human.rest(1.5, 2.5)
+            _dismiss(page, frame, log)  # 올리다 터졌으면 확인 버튼이 뜬다
             return True
         time.sleep(0.8)
+
     log("     사진이 올라오지 않았습니다")
+    _dismiss(page, frame, log)
     return False
+
+
+def _back_to_body(page: Page, frame: Frame, log: LogFn) -> None:
+    """사진을 넣은 뒤 **커서를 본문 끝으로** 되돌린다.
+
+    사진을 넣으면 커서가 사진 설명 칸으로 가 있다. 그대로 치면 설명에 글이 들어간다.
+    """
+    _key(page, "Escape")
+    _click_into(page, frame, _body_box(frame), "본문", log)
+    _key(page, "Control", "End")
+    if _caret_in_image(frame):
+        log("     커서가 사진 안이라 엔터는 건너뜁니다")
+    else:
+        _key(page, "Enter")
 
 
 def write_post(
@@ -574,22 +596,28 @@ def write_post(
 
     ⚠️ **완료(발행)는 누르지 않는다.** 적은 상태로 둔다 — 사람이 보고 결정할 일이다.
     `blocks` 는 `[("text", "글"), ("image", "01"), ...]`, `images` 는 이름 → 파일 경로.
-
-    한 칸이라도 **정말 들어갔는지 확인하고** 다음으로 간다. 안 들어간 채로 계속
-    가면 사진만 몇 장 든 빈 글이 남는다.
     """
     human.focus_window(page)
+
+    # ── 제목 ────────────────────────────────────────────
+    if not _click_into(page, frame, _title_box(frame), "제목 칸", log):
+        return False
     log(f"     제목을 적습니다: {title}")
-    if not _type_into(page, frame, _editable(frame, TITLE_AREA), title, "제목", log):
+    if not _type(page, frame, title, "제목", log):
         return False
     human.rest(0.8, 1.6)
-    _key(page, "Enter")  # 제목 칸 → 본문
 
-    need_newline = False
+    # ── 본문 ────────────────────────────────────────────
+    if not _click_into(page, frame, _body_box(frame), "본문", log):
+        return False
+    human.rest(0.6, 1.2)
+
     for kind, value in blocks:
         if kind == "text":
-            if not append_text(page, frame, value, log, new_line=need_newline):
+            log(f"     글을 적습니다: {value[:20]}...")
+            if not _type(page, frame, value, "본문", log):
                 return False
+            _key(page, "Enter")  # 옛 프로그램도 한 줄 적고 엔터를 쳤다
         elif kind == "image":
             path = images.get(value)
             if path is None:
@@ -597,10 +625,26 @@ def write_post(
                 return False
             if not insert_image(page, frame, path, log):
                 return False
+            _back_to_body(page, frame, log)
         else:
             log(f"     모르는 종류입니다: {kind}")
             return False
-        need_newline = True
 
     log("     다 적었습니다. **완료는 누르지 않습니다**")
     return True
+
+
+def go_write(context: BrowserContext, page: Page, log: LogFn = print) -> tuple[Page, Frame] | None:
+    """메인 → 블로그 → 글쓰기 → 제목 칸까지 한 번에.
+
+    끝나면 `(글쓰기 탭, mainFrame)`. 어디서든 막히면 None — 그때는 부르는 쪽이
+    화면을 남기고 사람을 부른다.
+    """
+    blog = enter_blog_tab(context, page, log)
+    editor = open_write(context, blog, log)
+    if editor is None:
+        return None
+    frame = ready_editor(editor, log)
+    if frame is None:
+        return None
+    return editor, frame
