@@ -194,9 +194,22 @@ def _find_tab(context: BrowserContext, test) -> Page | None:
     return None
 
 
-def _settle(context: BrowserContext, test, timeout: float = 10.0) -> Page | None:
-    """그런 탭이 생길 때까지 기다린다. 새 탭이든 같은 탭이 변한 것이든."""
+def _settle(
+    context: BrowserContext,
+    test,
+    timeout: float = 10.0,
+    before: set | None = None,
+    log: LogFn | None = None,
+) -> Page | None:
+    """그런 탭이 생길 때까지 기다린다. 새 탭이든 같은 탭이 변한 것이든.
+
+    ⚠️ **새 탭이 떴으면 더 기다린다.** 네이버 바로가기는 누르면 새 탭이 먼저 뜨고,
+    그 탭이 중간 주소를 거쳐 블로그로 간다. 그 사이에 주소만 보고 "안 열렸다" 고
+    판단해서, 이미 열려 있는데도 ctrl+클릭으로 또 열곤 했다. 새 탭이 보이면
+    그게 우리가 연 탭이니, 자리 잡을 때까지 기다리는 게 맞다.
+    """
     deadline = time.time() + timeout
+    waited_for_new = False
     while True:
         for page in list(context.pages):
             if page.is_closed():
@@ -210,6 +223,17 @@ def _settle(context: BrowserContext, test, timeout: float = 10.0) -> Page | None
                     return page
             except Exception:
                 continue
+
+        # 새 탭이 떴는데 아직 거기가 아니면, 한 번만 더 넉넉히 기다린다
+        if before is not None and not waited_for_new:
+            fresh = [pg for pg in context.pages if pg not in before and not pg.is_closed()]
+            if fresh:
+                waited_for_new = True
+                deadline = max(deadline, time.time() + 20)
+                if log:
+                    where = ", ".join((pg.url or "about:blank")[:50] for pg in fresh)
+                    log(f"     새 탭이 떴습니다. 자리 잡을 때까지 기다립니다: {where}")
+
         if time.time() >= deadline:
             return None
         time.sleep(0.5)
@@ -268,7 +292,7 @@ def _open_link(context: BrowserContext, page: Page, locator, label: str, test, l
             locator.click(timeout=8000)
         except Exception as error:
             log(f"     평범한 클릭도 안 됐습니다 ({type(error).__name__})")
-    got = _settle(context, test, timeout=12)
+    got = _settle(context, test, timeout=12, before=before, log=log)
     if got is not None:
         _close_extra(context, test, got, log)
         return got
@@ -278,7 +302,7 @@ def _open_link(context: BrowserContext, page: Page, locator, label: str, test, l
         locator.click(modifiers=["Control"], timeout=8000)
     except Exception as error:
         log(f"     ctrl+클릭도 안 됐습니다 ({type(error).__name__})")
-    got = _settle(context, test, timeout=15)
+    got = _settle(context, test, timeout=15, before=before, log=log)
     if got is not None:
         _close_extra(context, test, got, log)
         return got
@@ -295,7 +319,7 @@ def _open_link(context: BrowserContext, page: Page, locator, label: str, test, l
         try:
             fresh.goto(href, wait_until="domcontentloaded")
             human.rest(1.2, 2.2)
-            got = _settle(context, test, timeout=10) or fresh
+            got = _settle(context, test, timeout=10, log=log) or fresh
             _close_extra(context, test, got, log)
             return got
         except Exception as error:
