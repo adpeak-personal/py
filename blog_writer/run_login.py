@@ -38,7 +38,7 @@ import human
 from blog_write import go_write, write_post
 from browser import launch, measure_ip, save_shot, to_pc
 
-from config import PROFILE_ROOT, Account, Profile, Settings
+from config import BASE_DIR, PROFILE_ROOT, Account, Profile, Settings
 from testdata import BLOCKS, TITLE, test_images
 from naver_login import FAILED, NEED_HUMAN, OK, login, logged_in
 from vpn import switch_vpn
@@ -50,7 +50,40 @@ PAUSE_RANGE = (8, 20)
 # ── 바깥에서 갈아끼우는 고리 ──────────────────────────────
 # 터미널에서는 그대로 print/input 이고, GUI(`gui.py`)는 자기 것으로 바꿔 끼운다.
 # 작업 코드가 화면을 모르게 두려고 이렇게 했다.
-say = print
+#: 돌린 기록이 쌓이는 곳. **무엇이 막혔는지 나중에 같이 보려고** 남긴다
+LOG_DIR = BASE_DIR / "logs"
+_log_file = None
+
+
+def _open_log():
+    """이번 실행의 기록 파일을 연다. 못 열어도 작업은 그대로 돈다."""
+    global _log_file
+    if _log_file is not None:
+        return _log_file
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        _log_file = open(LOG_DIR / f"{time.strftime('%m%d-%H%M%S')}.log", "w", encoding="utf-8")
+    except Exception:
+        _log_file = False
+    return _log_file
+
+
+def _say(line: str = "") -> None:
+    """화면에 보여 주고, 파일에도 남긴다.
+
+    ⚠️ 기록을 못 남겨도 **작업은 멈추지 않는다.** 로그는 돕는 것이지 일이 아니다.
+    """
+    print(line)
+    handle = _open_log()
+    if handle:
+        try:
+            handle.write(f"{time.strftime('%H:%M:%S')} {line}" + chr(10))
+            handle.flush()
+        except Exception:
+            pass
+
+
+say = _say
 ask = input
 #: 중지 버튼용. GUI 가 넣어 주면 틈틈이 들여다본다
 stop_flag: "threading.Event | None" = None
@@ -396,6 +429,8 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
             if answer.strip().lower() == "q":
                 break
 
+    if _log_file:
+        say(f"기록: {_log_file.name}")
     summary = f"끝났습니다. 성공 {tally[OK]} · 실패 {tally[FAILED]} · 사람 확인 필요 {tally[NEED_HUMAN]}"
     say("")
     say(summary)

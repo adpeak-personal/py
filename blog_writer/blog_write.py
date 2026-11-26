@@ -435,20 +435,71 @@ def _caret_in_image(frame: Frame) -> bool:
         return False
 
 
-def _dismiss(page: Page, frame: Frame, log: LogFn) -> None:
+def _dismiss(page: Page, frame: Frame, log: LogFn, wait: float = 1.0) -> None:
     """끼어드는 것들을 치운다. **있을 때만** 누른다.
 
-    옛 프로그램은 이걸 끝없는 `while True` 안에서 계속 눌렀다. 없으면 지나가야 한다.
+    ⚠️ **"작성 중인 글이 있습니다" 창이 제일 중요하다.** 임시저장 글이 있는 계정에서만
+    뜨는데, 뜨면 그 창이 화면을 덮어서 **그 뒤로 누르는 것도 치는 것도 전부 막힌다.**
+    (내 시험 계정은 임시저장이 0개라 이 창을 못 봤고, 그래서 못 잡았다.)
+    그래서 들어가자마자는 `wait` 를 길게 줘서 뜰 때까지 기다렸다 치운다.
+
+    옛 프로그램은 이걸 끝없는 `while True` 안에서 계속 눌렀다. 여기서는 정해진
+    시간 안에서만, 더 안 뜰 때까지 돌린다.
     """
-    for selector, name in (
+    targets = (
         (DRAFT_CANCEL, "작성 중인 글 안내 취소"),
         (HELP_CLOSE, "도움말 닫기"),
         (IMG_ERROR_CONFIRM, "사진 오류 확인"),
-    ):
-        box = frame.locator(selector).first
-        if _visible(box, 2):
-            log(f"     {name}")
-            _click(page, box, name, log)
+    )
+    deadline = time.time() + max(wait, 0.5)
+    seen_any = False
+    while True:
+        hit = False
+        for selector, name in targets:
+            box = frame.locator(selector).first
+            try:
+                if box.count() and box.is_visible(timeout=800):
+                    log(f"     {name}")
+                    _click(page, box, name, log)
+                    hit = seen_any = True
+            except Exception:
+                continue
+        if hit:
+            continue  # 하나 치웠으면 또 떴는지 다시 본다
+        if time.time() >= deadline:
+            break
+        time.sleep(0.5)
+
+    # 그래도 덮고 있는 게 남았는지 본다 — 남아 있으면 그 뒤가 전부 막힌다
+    try:
+        left = frame.locator(".se-popup, .se-dialog").filter(visible=True).count()
+    except Exception:
+        left = 0
+    if left:
+        log(f"     !! 아직 덮고 있는 창이 {left}개 있습니다. 누르는 게 막힐 수 있습니다")
+        _popup_report(frame, log)
+    elif not seen_any:
+        log("     끼어든 창 없음")
+
+
+def _popup_report(frame: Frame, log: LogFn) -> None:
+    """덮고 있는 창이 무엇인지 적어 둔다 — 버튼 글자까지."""
+    try:
+        info = frame.evaluate(
+            """() => Array.from(document.querySelectorAll('.se-popup, .se-dialog'))
+                .filter(e => e.offsetParent !== null)
+                .slice(0, 3)
+                .map(e => ({
+                    cls: String(e.className).slice(0, 60),
+                    text: (e.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 80),
+                    buttons: Array.from(e.querySelectorAll('button'))
+                        .map(b => ((b.innerText || '').trim() + '|' + String(b.className).slice(0, 40)))
+                        .slice(0, 5),
+                }))"""
+        )
+        log(f"     [덮고 있는 창] {info}")
+    except Exception as error:
+        log(f"     덮고 있는 창을 못 읽었습니다 ({type(error).__name__})")
 
 
 def _type(page: Page, frame: Frame, text: str, label: str, log: LogFn) -> bool:
@@ -607,9 +658,13 @@ def ready_editor(page: Page, log: LogFn = print) -> Frame | None:
     except Exception:
         pass
 
-    # 옛 프로그램처럼 첫 블록을 눌러 틀 안으로 들어간다 (끼어드는 것 치우고 한 번 더)
+    # ⚠️ **누르기 전에 끼어든 창부터 치운다.** "작성 중인 글" 창이 떠 있으면
+    #    그 아래를 아무리 눌러도 안 먹는다. 늦게 뜨므로 넉넉히 기다린다.
+    _dismiss(page, frame, log, wait=8)
+
+    # 옛 프로그램처럼 첫 블록을 눌러 틀 안으로 들어간다
     _click(page, areas.nth(TITLE_INDEX), "글 틀", log)
-    _dismiss(page, frame, log)
+    _dismiss(page, frame, log, wait=2)
     _click_into(page, frame, _title_box(frame), "제목 칸", log)
     human.rest(1.0, 2.0)
     return frame
@@ -676,6 +731,7 @@ def write_post(
     `blocks` 는 `[("text", "글"), ("image", "01"), ...]`, `images` 는 이름 → 파일 경로.
     """
     human.focus_window(page)
+    _dismiss(page, frame, log, wait=3)  # 쓰기 직전에 한 번 더 — 덮고 있으면 다 막힌다
 
     # ── 제목 ────────────────────────────────────────────
     if not _click_into(page, frame, _title_box(frame), "제목 칸", log):
