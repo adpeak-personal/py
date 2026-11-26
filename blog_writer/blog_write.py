@@ -273,3 +273,96 @@ def go_write(context: BrowserContext, page: Page, log: LogFn = print) -> tuple[P
     if frame is None:
         return None
     return editor, frame
+
+
+# ── 글 쓰기 ───────────────────────────────────────────────
+# 위쪽 도구줄의 사진 버튼. 누르면 파일 고르는 창이 뜬다
+IMAGE_BUTTON = ".se-image-toolbar-button"
+# 본문에 들어간 사진 한 장 (들어갔는지 세어 본다)
+IMAGE_BLOCK = ".se-component.se-image"
+
+
+def append_text(page: Page, text: str, log: LogFn = print, new_line: bool = True) -> None:
+    """글 **맨 끝에** 한 문단 더 적는다.
+
+    ⚠️ `human.paste` 가 아니라 `paste_append` 다. 편집기에서 `ctrl+a` 는 칸 하나가
+    아니라 글 전체를 고르므로, 앞서 쓴 제목·사진이 통째로 날아간다.
+    """
+    human.focus_window(page)
+    if new_line:
+        human.press("escape")  # 사진 설명 칸 같은 데서 빠져나온다
+        human.press("ctrl", "end")  # 글 맨 끝으로
+        human.press("enter")
+    log(f"     글을 적습니다: {text[:20]}...")
+    human.paste_append(text)
+
+
+def insert_image(page: Page, frame: Frame, path, log: LogFn = print) -> bool:
+    """사진 한 장을 본문에 넣는다.
+
+    ⚠️ 파일 고르는 창은 **운영체제 창**이라 마우스로 다룰 수 없다. 옛 프로그램은
+    경로를 붙여넣고 엔터를 쳤는데, 창이 늦게 뜨면 엉뚱한 데 글자가 꽂혔다.
+    여기서는 Playwright 가 그 창을 가로채서 파일을 직접 건넨다(`expect_file_chooser`).
+    사람 흉내가 깨지는 자리지만, 애초에 사람도 보지 못하는 창이다.
+    """
+    human.focus_window(page)
+    button = frame.locator(IMAGE_BUTTON).first
+    if not _visible(button, 10):
+        log(f"     사진 버튼({IMAGE_BUTTON})이 안 보입니다")
+        return False
+
+    had = frame.locator(IMAGE_BLOCK).count()
+    log(f"     사진을 넣습니다: {path.name}")
+    try:
+        with page.expect_file_chooser(timeout=20000) as caught:
+            if not human.click_locator(page, button, "사진 버튼", log):
+                button.click()
+        caught.value.set_files(str(path))
+    except Exception as error:
+        log(f"     파일 고르는 창이 안 떴습니다 ({type(error).__name__})")
+        return False
+
+    # 올라가는 데 시간이 걸린다. 들어갔는지 **세어서** 확인한다
+    deadline = time.time() + 40
+    while time.time() < deadline:
+        if frame.locator(IMAGE_BLOCK).count() > had:
+            log("     사진이 들어갔습니다")
+            human.rest(1.5, 2.5)
+            return True
+        time.sleep(0.8)
+    log("     사진이 올라오지 않았습니다")
+    return False
+
+
+def write_post(
+    page: Page, frame: Frame, title: str, blocks: list, images: dict, log: LogFn = print
+) -> bool:
+    """제목과 본문(글·사진 섞어서)을 적는다.
+
+    ⚠️ **완료(발행)는 누르지 않는다.** 적은 상태로 둔다 — 사람이 보고 결정할 일이다.
+    `blocks` 는 `[("text", "글"), ("image", "01"), ...]`, `images` 는 이름 → 파일 경로.
+    """
+    human.focus_window(page)
+    log(f"     제목을 적습니다: {title}")
+    human.paste_append(title)
+    human.rest(0.8, 1.6)
+    human.press("enter")  # 제목 칸 → 본문
+
+    need_newline = False
+    for kind, value in blocks:
+        if kind == "text":
+            append_text(page, value, log, new_line=need_newline)
+        elif kind == "image":
+            path = images.get(value)
+            if path is None:
+                log(f"     사진 '{value}' 파일이 없습니다")
+                return False
+            if not insert_image(page, frame, path, log):
+                return False
+        else:
+            log(f"     모르는 종류입니다: {kind}")
+            return False
+        need_newline = True
+
+    log("     다 적었습니다. **완료는 누르지 않습니다**")
+    return True

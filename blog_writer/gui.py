@@ -53,6 +53,9 @@ class App:
         self.keep = tk.BooleanVar(value=True)
         tk.Checkbutton(bar, text="화면 남기기", variable=self.shot).pack(side="left", padx=(12, 0))
         tk.Checkbutton(bar, text="창 열어두기", variable=self.keep).pack(side="left")
+        # 글쓰기까지 들어간 뒤 시험 글을 적는다 (완료는 누르지 않는다)
+        self.test_write = tk.BooleanVar(value=False)
+        tk.Checkbutton(bar, text="시험 글 쓰기", variable=self.test_write).pack(side="left")
 
         run = tk.Frame(root)
         run.pack(fill="x", padx=10)
@@ -159,7 +162,7 @@ class App:
         self.status.configure(text="도는 중…", fg="#c2410c")
 
         only = None if self.profile.get() == ALL else self.profile.get()
-        shot, keep = self.shot.get(), self.keep.get()
+        shot, keep, test_write = self.shot.get(), self.keep.get(), self.test_write.get()
 
         def work() -> None:
             # 작업기의 고리를 이 창의 것으로 바꿔 끼운다
@@ -167,7 +170,7 @@ class App:
             run_login.ask = self.ask
             run_login.stop_flag = self.stop
             try:
-                run_login.run(only=only, shot=shot, keep=keep)
+                run_login.run(only=only, shot=shot, keep=keep, test_write=test_write)
             except Exception as error:
                 self.log(f"멈췄습니다. {type(error).__name__}: {error}")
 

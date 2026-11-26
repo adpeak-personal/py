@@ -35,10 +35,11 @@ import stat
 from pathlib import Path
 
 import human
-from blog_write import go_write
+from blog_write import go_write, write_post
 from browser import launch, measure_ip, save_shot, to_pc
 
 from config import PROFILE_ROOT, Account, Profile, Settings
+from testdata import BLOCKS, TITLE, test_images
 from naver_login import FAILED, NEED_HUMAN, OK, login, logged_in
 from vpn import switch_vpn
 from zzikko import Zzikko, ZzikkoError
@@ -129,7 +130,13 @@ def finish_alert(message: str) -> None:
 
 
 def run_account(
-    profile: Profile, account: Account, settings: Settings, api: Zzikko, shot: bool = False, keep: bool = True
+    profile: Profile,
+    account: Account,
+    settings: Settings,
+    api: Zzikko,
+    shot: bool = False,
+    keep: bool = True,
+    test_write: bool = False,
 ) -> str:
     say(f"  {account.login_id}: 크롬 창을 엽니다...")
     with launch(profile, account, headless=settings.headless) as context:
@@ -187,7 +194,13 @@ def run_account(
                 human.call_human()
             else:
                 say(f"  {account.login_id}: 글쓰기 준비 완료 (제목 칸)")
-                if shot:
+                if test_write:
+                    editor, frame = opened
+                    done = write_post(editor, frame, TITLE, BLOCKS, test_images(), log=say)
+                    if not done:
+                        say(f"  {account.login_id}: 시험 글을 다 적지 못했습니다")
+                        human.call_human()
+                if shot or test_write:
                     path = save_shot(context, f"{account.login_id}-write")
                     if path:
                         say(f"     화면을 남겼습니다: {path}")
@@ -198,7 +211,13 @@ def run_account(
 
 
 def run_profile(
-    profile: Profile, settings: Settings, api: Zzikko, tally: dict[str, int], shot: bool = False, keep: bool = True
+    profile: Profile,
+    settings: Settings,
+    api: Zzikko,
+    tally: dict[str, int],
+    shot: bool = False,
+    keep: bool = True,
+    test_write: bool = False,
 ) -> None:
     say("")
     say(f"[{profile.name}] 아이디 {len(profile.accounts)}개")
@@ -243,7 +262,7 @@ def run_profile(
             say("  중지했습니다")
             return
         try:
-            result = run_account(profile, account, settings, api, shot, keep)
+            result = run_account(profile, account, settings, api, shot, keep, test_write)
         except Exception as error:  # 한 계정이 넘어져도 나머지는 돌린다
             say(f"  {account.login_id}: 열지 못했습니다. {type(error).__name__}: {error}")
             result = FAILED
@@ -325,7 +344,7 @@ def clean_only() -> int:
     return clean_pending(api)
 
 
-def run(only: str | None = None, shot: bool = False, keep: bool = True) -> int:
+def run(only: str | None = None, shot: bool = False, keep: bool = True, test_write: bool = False) -> int:
     """실제로 도는 몸통. 터미널(`main`)과 화면(`gui.py`)이 같이 쓴다."""
 
     try:
@@ -364,7 +383,7 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True) -> int:
         if stopped():
             say("중지했습니다")
             break
-        run_profile(profile, settings, api, tally, shot, keep)
+        run_profile(profile, settings, api, tally, shot, keep, test_write)
         if index < len(profiles) - 1 and not settings.vpn_command:
             nxt = profiles[index + 1]
             # 다음 프로필이 **같은 IP** 면 VPN 을 그대로 둬도 된다 (목록이 IP 순으로 온다)
@@ -388,7 +407,7 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True) -> int:
 
 def main() -> int:
     """터미널에서 들어오는 자리. 옵션만 읽어 `run` 에 넘긴다."""
-    options = {"--shot", "--keep", "--no-keep"}
+    options = {"--shot", "--keep", "--no-keep", "--test-write"}
     args = [a for a in sys.argv[1:] if a not in options]
     return run(
         only=args[0] if args else None,
@@ -396,6 +415,8 @@ def main() -> int:
         shot="--shot" in sys.argv,
         # 로그인이 끝나면 창을 띄워 기다린다. 줄줄이 돌리고 싶으면 --no-keep
         keep="--no-keep" not in sys.argv,
+        # --test-write 를 붙이면 글쓰기까지 간 뒤 시험 글을 적는다 (완료는 안 누른다)
+        test_write="--test-write" in sys.argv,
     )
 
 

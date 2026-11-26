@@ -139,6 +139,28 @@ def paste(text: str) -> None:
     rest(0.3, 0.9)
 
 
+def paste_append(text: str) -> None:
+    """붙여넣되 **칸을 비우지 않는다.**
+
+    ⚠️ 편집기(글 쓰는 곳)에서는 `paste()` 를 쓰면 안 된다. 거기서 `ctrl+a` 는
+    칸 하나가 아니라 **글 전체**를 고르기 때문에, 앞서 쓴 제목·본문·사진이 통째로
+    지워지고 붙여넣는 것만 남는다. 로그인 칸에는 `paste()`, 글에는 이걸 쓴다.
+    """
+    pyperclip.copy(text)
+    rest(0.3, 0.9)
+    pyautogui.hotkey("ctrl", "v")
+    rest(0.4, 1.0)
+
+
+def press(*keys: str, low: float = 0.4, high: float = 1.0) -> None:
+    """키를 누르고 사람처럼 쉰다. `press('ctrl', 'end')` 처럼 조합도 된다."""
+    if len(keys) == 1:
+        pyautogui.press(keys[0])
+    else:
+        pyautogui.hotkey(*keys)
+    rest(low, high)
+
+
 def focus_window(page: Page) -> None:
     """그 창을 맨 앞으로. **마우스를 움직이기 전에 반드시 부른다.**
 
