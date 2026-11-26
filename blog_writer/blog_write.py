@@ -36,8 +36,14 @@ LogFn = Callable[[str], None]
 NAVER_MAIN = "https://www.naver.com"
 BLOG_HOME = "https://blog.naver.com"
 
-# 메인 아래쪽 바로가기 줄. 그 안에서 '블로그' 글자를 찾는다
+# 메인 아래쪽 바로가기 줄.
+# ⚠️ **주소로 고른다.** 글자('블로그')는 못 찾을 때가 있다 — 이 줄은 그때그때
+#    추천이 바뀌어서 블로그가 아예 없을 수도 있다. 그때 "몇 번째" 로 고르면
+#    실측에서 **메일**을 눌러 mail.naver.com 이 열렸고, 안 열렸다고 판단해
+#    같은 걸 세 번 열어 탭이 셋 쌓였다. 없으면 누르지 않고 주소로 간다.
+SHORTCUT_AREA = "#shortcutArea"
 SHORTCUT_LINK = "#shortcutArea a.link_service"
+SHORTCUT_HREF = '#shortcutArea a[href*="blog.naver.com"]'
 # 블로그 홈 오른쪽 위 내 정보. [내 블로그, 글쓰기] 순서로 들어 있다.
 # ⚠️ 로그아웃이면 `ng-hide` 가 붙어 안 보인다 — 보일 때까지 기다리는 게 로그인 확인도 된다
 # ⚠️ `.item` 까지 박지 않는다 — 지금은 `a.item` 이지만 클래스가 떨어져도 잡히게
@@ -209,6 +215,44 @@ def _settle(context: BrowserContext, test, timeout: float = 10.0) -> Page | None
         time.sleep(0.5)
 
 
+def _blog_shortcut(page: Page, log: LogFn):
+    """메인의 블로그 바로가기. 없으면 None (**순서로 고르지 않는다**)."""
+    by_href = page.locator(SHORTCUT_HREF).first
+    try:
+        if by_href.count():
+            return by_href
+    except Exception:
+        pass
+    by_text = page.locator(SHORTCUT_LINK).filter(has_text=re.compile(r"^\s*블로그\s*$")).first
+    try:
+        if by_text.count():
+            log("     주소로는 못 찾아 글자로 찾았습니다")
+            return by_text
+    except Exception:
+        pass
+    return None
+
+
+def _close_extra(context: BrowserContext, test, keep: Page, log: LogFn) -> None:
+    """같은 곳을 가리키는 탭이 여럿이면 **하나만 남긴다.**
+
+    눌러서 열렸는데 늦게 잡히면 다음 단이 또 열어서 같은 탭이 둘 생긴다
+    (실측에서 블로그 홈이 두 개 떴다). 다 끝난 뒤 치운다.
+    """
+    closed = 0
+    for page in list(context.pages):
+        if page is keep or page.is_closed():
+            continue
+        try:
+            if test(page):
+                page.close()
+                closed += 1
+        except Exception:
+            continue
+    if closed:
+        log(f"     겹친 탭 {closed}개를 닫았습니다")
+
+
 def _open_link(context: BrowserContext, page: Page, locator, label: str, test, log: LogFn) -> Page | None:
     """링크 하나를 **끝까지** 열어 본다. 도착한 탭, 아니면 None.
 
@@ -217,14 +261,16 @@ def _open_link(context: BrowserContext, page: Page, locator, label: str, test, l
       2. ctrl+클릭 — 네이버가 평범한 클릭을 가로챌 때. 실측으로 이건 됐다
       3. 링크의 주소를 새 탭에서 직접 열기
     """
+    before = set(context.pages)
     log(f"     {label} 누릅니다")
     if not human.click_locator(page, locator, label, log):
         try:
             locator.click(timeout=8000)
         except Exception as error:
             log(f"     평범한 클릭도 안 됐습니다 ({type(error).__name__})")
-    got = _settle(context, test, timeout=10)
+    got = _settle(context, test, timeout=12)
     if got is not None:
+        _close_extra(context, test, got, log)
         return got
 
     log("     아직 안 열렸습니다. 새 탭으로 열어 봅니다 (ctrl+클릭)")
@@ -234,6 +280,7 @@ def _open_link(context: BrowserContext, page: Page, locator, label: str, test, l
         log(f"     ctrl+클릭도 안 됐습니다 ({type(error).__name__})")
     got = _settle(context, test, timeout=15)
     if got is not None:
+        _close_extra(context, test, got, log)
         return got
 
     try:
@@ -248,10 +295,22 @@ def _open_link(context: BrowserContext, page: Page, locator, label: str, test, l
         try:
             fresh.goto(href, wait_until="domcontentloaded")
             human.rest(1.2, 2.2)
-            return _settle(context, test, timeout=10) or fresh
+            got = _settle(context, test, timeout=10) or fresh
+            _close_extra(context, test, got, log)
+            return got
         except Exception as error:
             log(f"     주소로도 못 갔습니다 ({type(error).__name__})")
             fresh.close()
+
+    # 못 갔으면 **내가 연 탭들을 치운다** — 엉뚱한 탭이 쌓이지 않게
+    leftover = [pg for pg in context.pages if pg not in before and not pg.is_closed()]
+    for pg in leftover:
+        try:
+            pg.close()
+        except Exception:
+            pass
+    if leftover:
+        log(f"     열렸던 엉뚱한 탭 {len(leftover)}개를 닫았습니다")
     return None
 
 
@@ -268,10 +327,10 @@ def enter_blog_tab(context: BrowserContext, page: Page, log: LogFn = print) -> P
         human.rest(1.2, 2.2)
 
     human.focus_window(page)
-    link = _pick(page, SHORTCUT_LINK, "블로그", 0, log)
+    link = _blog_shortcut(page, log)
 
-    if not _visible(link, 8):
-        # 바로가기는 사람마다 다르게 추천된다. 없으면 주소로 간다
+    if link is None or not _visible(link, 8):
+        # 바로가기는 그때그때 추천이 바뀐다. 없으면 **누르지 않고** 주소로 간다
         log("     바로가기에 블로그가 없습니다. 주소로 들어갑니다")
         page.goto(BLOG_HOME, wait_until="domcontentloaded")
         human.rest(1.5, 2.6)
@@ -401,29 +460,48 @@ def _type(page: Page, frame: Frame, text: str, label: str, log: LogFn) -> bool:
 
     치고 나서 **글 길이가 늘었는지 확인한다** — 안 늘었으면 커서가 글에 없는 것이다.
     """
-    before = len(_doc_text(frame))
+    before = _doc_text(frame)
     try:
         page.keyboard.type(text, delay=TYPE_DELAY)
     except Exception as error:
         log(f"     {label}: 치지 못했습니다 ({type(error).__name__})")
         return False
     human.rest(0.4, 1.0)
-    if len(_doc_text(frame)) > before:
+
+    # ⚠️ **글자가 있는지로 본다. 길이로 보면 안 된다.** 편집기 글에는 도구줄 글자가
+    #    같이 섞여 들어와서(실측 374자), 적은 글이 자리 안내 글("제목")을 밀어내면
+    #    길이가 안 늘 수 있다. 실제로 제목이 멀쩡히 들어갔는데 "안 들어갔다" 고
+    #    보고 글쓰기를 접었다.
+    after = _doc_text(frame)
+    if text in after or len(after) > len(before):
         return True
-    log(f"     {label}: 글자가 들어가지 않았습니다")
+
+    log(f"     {label}: 글자가 들어가지 않았습니다 (글 {len(before)}자 → {len(after)}자)")
     _editor_report(frame, log)
     return False
 
 
 def _focus_is_editable(frame: Frame) -> bool:
-    """지금 커서가 **글 넣을 수 있는 자리**에 있는지."""
+    """지금 커서가 **글 넣을 수 있는 자리**에 있는지.
+
+    ⚠️ **스마트에디터는 `contenteditable` 로 글을 받지 않는다.** 실측으로 글 블록을
+    누른 뒤 `document.activeElement` 는 `<iframe id="input_buffer…">` 였고
+    `isContentEditable` 은 false 였다 — 숨은 iframe 으로 키를 받아서 편집기가
+    직접 그린다. 이걸 모르고 "글 자리가 아니다" 로 보고 글쓰기를 접었던 것이
+    **글이 하나도 안 써진** 이유다. 그 iframe 도 글 자리로 센다.
+    """
     try:
         return bool(
             frame.evaluate(
                 """() => {
                     const node = document.activeElement;
-                    return !!(node && (node.isContentEditable
-                        || node.tagName === 'INPUT' || node.tagName === 'TEXTAREA'));
+                    if (!node) return false;
+                    if (node.isContentEditable) return true;
+                    const tag = node.tagName;
+                    if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+                    // 스마트에디터가 키를 받는 숨은 iframe
+                    if (tag === 'IFRAME' && /input_buffer/i.test(node.id || '')) return true;
+                    return false;
                 }"""
             )
         )
@@ -580,13 +658,13 @@ def _back_to_body(page: Page, frame: Frame, log: LogFn) -> None:
 
     사진을 넣으면 커서가 사진 설명 칸으로 가 있다. 그대로 치면 설명에 글이 들어간다.
     """
+    # 사진 설명 칸에서 빠져나온다. 그러면 편집기가 **사진 바로 뒤**에 커서를 둔다
     _key(page, "Escape")
-    _click_into(page, frame, _body_box(frame), "본문", log)
-    _key(page, "Control", "End")
-    if _caret_in_image(frame):
-        log("     커서가 사진 안이라 엔터는 건너뜁니다")
-    else:
-        _key(page, "Enter")
+
+    # ⚠️ **블록을 눌러 커서를 되돌리지 않는다.** 실측에서 `Ctrl+End` 가 글 끝으로
+    #    가지 않아(스마트에디터가 키를 직접 다룬다) 문단 순서가 뒤섞였다 —
+    #    화면에 첫째 → 마지막 → 둘째 로 나왔다. 옛 프로그램도 사진 뒤에 되돌리는
+    #    동작이 없었다. 편집기가 잡아 준 자리를 그대로 쓰는 게 맞다.
 
 
 def write_post(
