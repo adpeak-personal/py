@@ -6,7 +6,12 @@
 
 주소를 바로 치고 들어가지 않는 이유: 로그인에서 보호조치가 걸리는 게 "너무 빠르고
 사람 같지 않다" 였다. 같은 이유로 여기서도 **보이는 것을 진짜 마우스로 누른다.**
-단, 바로가기 목록은 사람마다 다르게 추천되므로 블로그가 없을 때만 주소로 간다.
+
+⚠️ **네이버의 이 링크들은 평범한 왼쪽 클릭을 가로챈다.** 실측에서 보이는 자리를
+   정확히 눌러도(가린 것도 없고 `elementFromPoint` 도 그 링크였다) 아무 일도
+   일어나지 않았고, **ctrl+클릭은 됐다.** 그래서 누르는 일은 전부 `_open_link` 로
+   묶어서 클릭 → ctrl+클릭 → 주소 순으로 내려간다. 사람도 링크를 새 탭으로 열 때
+   ctrl+클릭을 하므로 어색한 동작은 아니다.
 
 편집기는 `mainFrame` **iframe 안**에 있다. 이걸 모르면 아무 선택자도 안 잡힌다.
 
@@ -29,9 +34,13 @@ BLOG_HOME = "https://blog.naver.com"
 
 # 메인 아래쪽 바로가기 줄. 그 안에서 '블로그' 글자를 찾는다
 SHORTCUT_LINK = "#shortcutArea a.link_service"
-# 블로그 홈 오른쪽 위 내 정보. [내 블로그, 글쓰기] 두 개가 들어 있다.
+# 블로그 홈 오른쪽 위 내 정보. [내 블로그, 글쓰기] 순서로 들어 있다.
 # ⚠️ 로그아웃이면 `ng-hide` 가 붙어 안 보인다 — 보일 때까지 기다리는 게 로그인 확인도 된다
-MY_BLOG_MENU = ".menu_my_blog .item"
+# ⚠️ `.item` 까지 박지 않는다 — 지금은 `a.item` 이지만 클래스가 떨어져도 잡히게
+#    그냥 `a` 로 둔다. 어차피 글자(글쓰기)나 순서로 고른다
+MY_BLOG_MENU = ".menu_my_blog a"
+# 글자로 못 고를 때 쓸 순서 (0: 내 블로그, 1: 글쓰기)
+WRITE_INDEX = 1
 
 # ── 편집기(스마트에디터 ONE) ─────────────────────────────
 WRITE_FRAME = "mainFrame"
@@ -43,15 +52,6 @@ HELP_CLOSE = ".se-help-panel-close-button"
 DRAFT_CANCEL = ".se-popup-button-cancel"
 
 
-def _only(page: Page, selector: str, text: str):
-    """그 선택자 중 **글자가 딱 맞는** 하나.
-
-    순서(`[1]` 같은 것)로 고르지 않는다 — 네이버가 메뉴를 하나 끼워 넣으면 엉뚱한
-    것을 누르게 된다. 글자는 메뉴 이름이라 잘 안 바뀐다.
-    """
-    return page.locator(selector).filter(has_text=re.compile(f"^{re.escape(text)}$")).first
-
-
 def _visible(locator, timeout: float = 15.0) -> bool:
     try:
         locator.wait_for(state="visible", timeout=int(timeout * 1000))
@@ -60,15 +60,35 @@ def _visible(locator, timeout: float = 15.0) -> bool:
         return False
 
 
+def _pick(page: Page, selector: str, text: str, index: int, log: LogFn):
+    """그 메뉴 하나를 고른다 — **글자로 먼저, 안 되면 순서로.**
+
+    글자로 고르는 게 먼저인 이유: 네이버가 메뉴를 하나 끼워 넣으면 순서가 밀려
+    엉뚱한 것을 누르게 된다. 다만 글자가 바뀌거나 아이콘 글자가 섞여 들어오는
+    경우도 있어서, 못 찾으면 순서로 내려간다.
+    """
+    items = page.locator(selector)
+    exact = items.filter(has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")).first
+    if exact.count():
+        return exact
+    loose = items.filter(has_text=text).first
+    if loose.count():
+        log(f"     '{text}' 를 글자 일부로 찾았습니다")
+        return loose
+    log(f"     '{text}' 를 글자로 못 찾아 {index + 1}번째로 고릅니다")
+    return items.nth(index)
+
+
 def _wait_navigation(
-    context: BrowserContext, page: Page, before: set, want: str, log: LogFn, timeout: float = 20.0
+    context: BrowserContext, page: Page, before: set, want: str, timeout: float = 10.0
 ) -> Page | None:
     """누른 뒤를 기다린다 — **새 탭이든 같은 탭의 주소 변화든.**
 
-    ⚠️ 한 번만 보고 판단하면 안 된다. 네이버 바로가기는 새 탭으로 열리는데, 탭이
-    목록에 잡히기까지 잠깐 걸린다. 한 번 보고 없다고 넘어가면 그냥 메인에 남는다.
+    ⚠️ 한 번만 보고 판단하면 안 된다. 새 탭이 목록에 잡히기까지 잠깐 걸린다.
+    한 번 보고 없다고 넘어가면 그냥 제자리에 남는다.
 
-    `want` 는 가려는 곳의 주소 조각(`blog.naver.com` 같은 것)이다.
+    `want` 는 가려는 곳의 주소 조각(`blog.naver.com` 같은 것). 비우면 **새 탭이
+    열리기만 하면** 된 것으로 본다(편집기처럼 주소를 미리 알 수 없을 때).
     """
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -77,25 +97,71 @@ def _wait_navigation(
                 fresh.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:
                 pass
-            if want in fresh.url:
+            if not want or want in fresh.url:
                 return fresh
-        if want in page.url:
+        if want and want in page.url:
             return page
         time.sleep(0.5)
     return None
 
 
-def enter_blog_tab(context: BrowserContext, page: Page, log: LogFn = print) -> Page:
-    """메인에서 **블로그 바로가기**를 누른다. 블로그 홈 페이지를 돌려준다.
+def _open_link(
+    context: BrowserContext, page: Page, locator, label: str, want: str, log: LogFn
+) -> Page | None:
+    """링크 하나를 **끝까지** 열어 본다. 도착한 페이지, 아니면 None.
 
-    새 탭으로 열릴 수도, 같은 탭에서 옮겨갈 수도 있어서 둘 다 받는다.
+    세 단을 내려간다. 위 단이 되면 아래는 건너뛴다.
+      1. 진짜 마우스로 클릭 (사람과 같은 길)
+      2. ctrl+클릭 — 네이버가 평범한 클릭을 가로챌 때. 실측으로 이건 됐다
+      3. 링크의 주소를 새 탭에서 직접 열기
     """
+    before = set(context.pages)
+    log(f"     {label} 누릅니다")
+    if not human.click_locator(page, locator, label, log):
+        try:
+            locator.click(timeout=8000)
+        except Exception as error:
+            log(f"     평범한 클릭도 안 됐습니다 ({type(error).__name__})")
+    got = _wait_navigation(context, page, before, want, timeout=8)
+    if got is not None:
+        return got
+
+    log("     반응이 없습니다. 새 탭으로 열어 봅니다 (ctrl+클릭)")
+    try:
+        locator.click(modifiers=["Control"], timeout=8000)
+    except Exception as error:
+        log(f"     ctrl+클릭도 안 됐습니다 ({type(error).__name__})")
+    got = _wait_navigation(context, page, before, want, timeout=12)
+    if got is not None:
+        return got
+
+    try:
+        href = locator.get_attribute("href")
+    except Exception:
+        href = None
+    if href:
+        if href.startswith("/"):
+            href = BLOG_HOME + href
+        log(f"     그래도 안 갑니다. 주소로 엽니다: {href}")
+        fresh = context.new_page()
+        try:
+            fresh.goto(href, wait_until="domcontentloaded")
+            human.rest(1.2, 2.2)
+            return fresh
+        except Exception as error:
+            log(f"     주소로도 못 갔습니다 ({type(error).__name__})")
+            fresh.close()
+    return None
+
+
+def enter_blog_tab(context: BrowserContext, page: Page, log: LogFn = print) -> Page:
+    """메인에서 **블로그 바로가기**를 누른다. 블로그 홈 페이지를 돌려준다."""
     if NAVER_MAIN not in page.url:
         page.goto(NAVER_MAIN, wait_until="domcontentloaded")
         human.rest(1.2, 2.2)
 
     human.focus_window(page)
-    link = _only(page, SHORTCUT_LINK, "블로그")
+    link = _pick(page, SHORTCUT_LINK, "블로그", 0, log)
 
     if not _visible(link, 8):
         # 바로가기는 사람마다 다르게 추천된다. 없으면 주소로 간다
@@ -104,26 +170,9 @@ def enter_blog_tab(context: BrowserContext, page: Page, log: LogFn = print) -> P
         human.rest(1.5, 2.6)
         return page
 
-    log("     블로그 바로가기를 누릅니다")
-    before = set(context.pages)
-    if not human.click_locator(page, link, "블로그 바로가기", log):
-        link.click()
-
-    blog = _wait_navigation(context, page, before, "blog.naver.com", log, timeout=8)
-
+    blog = _open_link(context, page, link, "블로그 바로가기", "blog.naver.com", log)
     if blog is None:
-        # ⚠️ 네이버 바로가기는 **평범한 왼쪽 클릭을 가로챈다.** 실측에서 보이는 자리를
-        #    정확히 눌러도(가린 것도 없었다) 아무 일도 안 일어났고, ctrl+클릭은 됐다.
-        #    사람도 링크를 새 탭으로 열 때 이렇게 하므로 이 길로 한 번 더 해 본다.
-        log("     반응이 없습니다. 새 탭으로 열어 봅니다 (ctrl+클릭)")
-        try:
-            link.click(modifiers=["Control"])
-        except Exception as error:
-            log(f"     ctrl+클릭도 안 됐습니다 ({type(error).__name__})")
-        blog = _wait_navigation(context, page, before, "blog.naver.com", log, timeout=12)
-
-    if blog is None:
-        log("     그래도 안 갑니다. 주소로 들어갑니다")
+        log("     주소로 들어갑니다")
         page.goto(BLOG_HOME, wait_until="domcontentloaded")
         human.rest(1.5, 2.6)
         return page
@@ -137,37 +186,23 @@ def enter_blog_tab(context: BrowserContext, page: Page, log: LogFn = print) -> P
 def open_write(context: BrowserContext, page: Page, log: LogFn = print) -> Page | None:
     """블로그 홈에서 **글쓰기**를 누른다. 새로 열린 편집기 탭을 돌려준다.
 
-    `글쓰기` 는 `target="_blank"` 라 새 탭으로 열린다. 그 탭이 안 뜨면 None.
+    `글쓰기` 는 `target="_blank"` 라 새 탭으로 열린다 — 그래서 `want` 를 비워
+    "새 탭이 열렸는지" 로만 본다.
     """
     human.focus_window(page)
-    write = _only(page, MY_BLOG_MENU, "글쓰기")
+    write = _pick(page, MY_BLOG_MENU, "글쓰기", WRITE_INDEX, log)
 
     if not _visible(write, 15):
         log("     '글쓰기' 가 안 보입니다 (로그인이 풀렸을 수 있습니다)")
         return None
 
-    log("     글쓰기를 누릅니다")
-    before = set(context.pages)
-    if not human.click_locator(page, write, "글쓰기", log):
-        write.click()
-
-    # 새 탭을 기다린다. 같은 탭에서 옮겨가는 경우도 받는다
-    deadline = time.time() + 25
-    while time.time() < deadline:
-        fresh = [pg for pg in context.pages if pg not in before]
-        if fresh:
-            editor = fresh[-1]
-            editor.wait_for_load_state("domcontentloaded")
-            log(f"     편집기 탭이 열렸습니다")
-            human.focus_window(editor)
-            return editor
-        if "Write" in page.url or "PostWrite" in page.url:
-            log("     같은 탭에서 편집기로 옮겨갔습니다")
-            return page
-        time.sleep(0.5)
-
-    log("     편집기 탭이 열리지 않았습니다")
-    return None
+    editor = _open_link(context, page, write, "글쓰기", "", log)
+    if editor is None:
+        log("     편집기 탭이 열리지 않았습니다")
+        return None
+    log(f"     편집기 탭이 열렸습니다: {editor.url[:70]}")
+    human.focus_window(editor)
+    return editor
 
 
 def _frame(page: Page, timeout: float = 30.0) -> Frame | None:
@@ -186,10 +221,13 @@ def ready_editor(page: Page, log: LogFn = print) -> Frame | None:
 
     들어가면 도움말 패널과 "작성 중인 글" 안내가 끼어든다. 둘을 치우고 제목 칸에
     커서를 둔다. 제목이 눌리면 준비가 끝난 것으로 본다.
+
+    ⚠️ 편집기는 `mainFrame` **안**이지만, 마우스 좌표는 **맨 위 창** 기준으로 재야
+    한다. 그래서 `click_locator` 에 넘기는 페이지는 늘 `page`(편집기 탭)다.
     """
     frame = _frame(page)
     if frame is None:
-        log(f"     편집기({WRITE_FRAME})를 찾지 못했습니다")
+        log(f"     편집기({WRITE_FRAME})를 찾지 못했습니다. 지금 주소: {page.url[:70]}")
         return None
     human.rest(1.5, 2.5)
 
