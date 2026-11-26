@@ -60,7 +60,7 @@ class App:
 
         run = tk.Frame(root)
         run.pack(fill="x", padx=10)
-        self.start_btn = tk.Button(run, text="로그인 시작", width=14, command=self.start)
+        self.start_btn = tk.Button(run, text="작업 시작", width=14, command=self.start)
         self.start_btn.pack(side="left")
         self.stop_btn = tk.Button(run, text="중지", width=10, command=self.ask_stop, state="disabled")
         self.stop_btn.pack(side="left", padx=(8, 0))
@@ -224,6 +224,7 @@ class App:
 
 
 if __name__ == "__main__":
+    # 여기서도 띄울 수 있지만, 들어오는 문은 `run.py` 하나로 둔다
     root = tk.Tk()
     App(root)
     root.mainloop()
