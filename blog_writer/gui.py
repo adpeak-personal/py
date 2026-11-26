@@ -54,7 +54,8 @@ class App:
         tk.Checkbutton(bar, text="화면 남기기", variable=self.shot).pack(side="left", padx=(12, 0))
         tk.Checkbutton(bar, text="창 열어두기", variable=self.keep).pack(side="left")
         # 글쓰기까지 들어간 뒤 시험 글을 적는다 (완료는 누르지 않는다)
-        self.test_write = tk.BooleanVar(value=False)
+        # 지금은 만드는 중이라 기본으로 켜 둔다 (끄면 글쓰기 화면까지만 간다)
+        self.test_write = tk.BooleanVar(value=True)
         tk.Checkbutton(bar, text="시험 글 쓰기", variable=self.test_write).pack(side="left")
 
         run = tk.Frame(root)
@@ -80,8 +81,13 @@ class App:
 
     # ── 로그 ───────────────────────────────────────────
     def log(self, line: str = "") -> None:
-        """어느 스레드에서 불러도 된다 — 큐에만 넣는다."""
+        """어느 스레드에서 불러도 된다 — 큐에만 넣는다.
+
+        ⚠️ **파일에도 같이 남긴다.** 이 창이 `run_login.say` 를 자기 것으로 바꿔
+        끼우기 때문에, 여기서 안 적으면 기록이 통째로 빈다.
+        """
         self.lines.put(str(line))
+        run_login.record(str(line))
 
     def drain(self) -> None:
         while True:

@@ -68,12 +68,15 @@ def _open_log():
     return _log_file
 
 
-def _say(line: str = "") -> None:
-    """화면에 보여 주고, 파일에도 남긴다.
+def record(line: str = "") -> None:
+    """**파일에만** 적는다.
 
-    ⚠️ 기록을 못 남겨도 **작업은 멈추지 않는다.** 로그는 돕는 것이지 일이 아니다.
+    ⚠️ `say` 와 따로 둔 이유: 화면(`gui.py`)이 `say` 를 자기 것으로 바꿔 끼우는데,
+    그러면 파일에 아무것도 안 남는다. 실제로 그래서 사장님이 돌린 기록이 통째로
+    비어 있었다. 화면 쪽도 이걸 같이 부른다.
+
+    기록을 못 남겨도 **작업은 멈추지 않는다.** 로그는 돕는 것이지 일이 아니다.
     """
-    print(line)
     handle = _open_log()
     if handle:
         try:
@@ -81,6 +84,12 @@ def _say(line: str = "") -> None:
             handle.flush()
         except Exception:
             pass
+
+
+def _say(line: str = "") -> None:
+    """화면에 보여 주고, 파일에도 남긴다."""
+    print(line)
+    record(line)
 
 
 say = _say
@@ -385,6 +394,15 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
     except (FileNotFoundError, ValueError) as error:
         say(error)
         return 1
+
+    say(
+        f"돌립니다 — 프로필 {only or '(전부)'}"
+        f" / 시험 글 쓰기 {'켬' if test_write else '끔'}"
+        f" / 창 열어두기 {'켬' if keep else '끔'}"
+        f" / 화면 남기기 {'켬' if shot else '끔'}"
+    )
+    if not test_write:
+        say("  (시험 글 쓰기가 꺼져 있어 글쓰기 화면까지만 갑니다)")
 
     api = Zzikko(settings)
     try:
