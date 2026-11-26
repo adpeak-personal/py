@@ -247,14 +247,19 @@ def ready_editor(page: Page, log: LogFn = print) -> Frame | None:
             helper.click()
         human.rest(0.8, 1.6)
 
-    title = frame.locator(TITLE_AREA).first
-    if not _visible(title, 15):
+    if not _visible(frame.locator(TITLE_AREA).first, 15):
         log(f"     제목 칸({TITLE_AREA})이 안 보입니다")
+        _editor_report(frame, log)
         return None
 
+    # 껍데기가 아니라 **글이 실제로 들어가는 자리**를 누른다
     log("     제목 칸을 누릅니다")
+    title = _editable(frame, TITLE_AREA)
     if not human.click_locator(page, title, "제목 칸", log):
-        title.click()
+        try:
+            title.click(timeout=8000)
+        except Exception as error:
+            log(f"     제목 칸을 누르지 못했습니다 ({type(error).__name__})")
     human.rest(1.0, 2.0)
     return frame
 
@@ -282,19 +287,177 @@ IMAGE_BUTTON = ".se-image-toolbar-button"
 IMAGE_BLOCK = ".se-component.se-image"
 
 
-def append_text(page: Page, text: str, log: LogFn = print, new_line: bool = True) -> None:
-    """글 **맨 끝에** 한 문단 더 적는다.
+def _doc_text(frame: Frame) -> str:
+    """편집기 안의 글 전체. **넣은 게 정말 들어갔는지 세는 데 쓴다.**"""
+    try:
+        return frame.locator("body").inner_text(timeout=3000) or ""
+    except Exception:
+        return ""
 
-    ⚠️ `human.paste` 가 아니라 `paste_append` 다. 편집기에서 `ctrl+a` 는 칸 하나가
-    아니라 글 전체를 고르므로, 앞서 쓴 제목·사진이 통째로 날아간다.
+
+def _editable(frame: Frame, within: str):
+    """그 구역 안의 **진짜 글 넣는 자리**를 찾는다.
+
+    ⚠️ `.se-section-documentTitle` 같은 건 구역을 감싸는 껍데기다. 가운데를 눌러도
+    여백에 꽂혀서 커서가 안 들어갈 수 있다. 글이 실제로 들어가는 건 그 안의
+    `contenteditable` 요소라서, 클래스 이름 대신 그걸로 찾는다 — 네이버가
+    클래스를 바꿔도 `contenteditable` 은 그대로다.
+    """
+    for selector in (f'{within} [contenteditable="true"]', f"{within} .se-text-paragraph", within):
+        found = frame.locator(selector).first
+        try:
+            if found.count():
+                return found
+        except Exception:
+            pass
+    return frame.locator(within).first
+
+
+def _editor_report(frame: Frame, log: LogFn) -> None:
+    """막혔을 때 편집기 속을 들여다본다. 다음 번에 선택자를 맞추려고 적어 둔다."""
+    try:
+        info = frame.evaluate(
+            """() => ({
+                editables: Array.from(document.querySelectorAll('[contenteditable="true"]'))
+                    .slice(0, 6).map(e => String(e.className || e.tagName).slice(0, 60)),
+                hasTitleSection: !!document.querySelector('.se-section-documentTitle'),
+                focused: document.activeElement
+                    ? String(document.activeElement.className || document.activeElement.tagName).slice(0, 60)
+                    : null,
+                textLen: (document.body.innerText || '').length,
+            })"""
+        )
+        log(f"     [편집기 속] {info}")
+    except Exception as error:
+        log(f"     편집기 속을 못 읽었습니다 ({type(error).__name__})")
+
+
+def _key(page: Page, *keys: str) -> None:
+    """엔터·Esc 처럼 **글 모양을 잡는 키**는 브라우저에게 직접 시킨다.
+
+    ⚠️ pyautogui 는 운영체제에서 **앞에 있는 창**으로 키를 보낸다. 창이 뒤로
+    밀려 있으면 엉뚱한 프로그램에 꽂힌다. 로그인 칸은 사람 흉내가 중요해서
+    그 위험을 안고 갔지만, 글 쓰는 동안의 엔터는 흉내보다 **들어가는 게** 중요하다.
+    """
+    try:
+        page.keyboard.press("+".join(keys))
+    except Exception:
+        pass
+    human.rest(0.4, 1.0)
+
+
+def _type_into(page: Page, frame: Frame, target, text: str, label: str, log: LogFn) -> bool:
+    """그 자리에 글을 넣고 **정말 들어갔는지 확인한다.** 안 들어가면 다른 길로.
+
+    1. 진짜 마우스로 누르고 클립보드 붙여넣기 (사람과 같은 길)
+    2. 안 들어갔으면 브라우저에게 직접 넣게 한다 — pyautogui 는 창이 앞에
+       없으면 글자를 엉뚱한 데 보내므로, 그때 글이 하나도 안 들어간다
+    """
+    before = len(_doc_text(frame))
+    if target is not None:
+        if not human.click_locator(page, target, label, log):
+            try:
+                target.click(timeout=8000)
+            except Exception as error:
+                log(f"     {label} 을 누르지 못했습니다 ({type(error).__name__})")
+        human.rest(0.5, 1.2)
+
+    human.paste_append(text)
+    if len(_doc_text(frame)) > before:
+        return True
+
+    log(f"     붙여넣기가 안 먹었습니다 ({label}). 직접 넣어 봅니다")
+    try:
+        page.keyboard.insert_text(text)
+    except Exception as error:
+        log(f"     직접 넣기도 안 됐습니다 ({type(error).__name__})")
+        _editor_report(frame, log)
+        return False
+    human.rest(0.4, 1.0)
+    if len(_doc_text(frame)) > before:
+        return True
+
+    log(f"     글자가 들어가지 않았습니다 ({label})")
+    _editor_report(frame, log)
+    return False
+
+
+def _body_target(frame: Frame):
+    """본문에서 **커서를 되돌릴 자리.**
+
+    ⚠️ 사진을 넣고 나면 커서가 글에서 빠져 있다(사진 버튼이 가져갔다). 그 상태로
+    `Ctrl+End` → `Enter` 를 쳐도 아무 데도 안 꽂혀서, 다음 문단이 앞 문단 뒤에
+    그대로 붙어 버린다. 그래서 **먼저 본문을 한 번 누른다.**
+
+    사진 블록 안은 피한다 — 제목이 첫 글 자리라 본문은 뒤쪽에서 찾되,
+    사진 블록에 들어가 있는 건 건너뛴다.
+    """
+    editables = frame.locator('[contenteditable="true"]')
+    try:
+        count = editables.count()
+    except Exception:
+        count = 0
+    for index in range(count - 1, -1, -1):
+        candidate = editables.nth(index)
+        try:
+            if not candidate.evaluate("e => !!e.closest('.se-component.se-image')"):
+                return candidate
+        except Exception:
+            continue
+    if count:
+        return editables.last
+    return frame.locator(BODY_AREA).last
+
+
+def _caret_in_image(frame: Frame) -> bool:
+    """지금 커서가 **사진 블록 안**에 있는지.
+
+    ⚠️ 여기서 `Enter` 를 치면 안 된다. 실측으로 사진 블록 안에서 엔터를 치면
+    **그 블록이 둘로 쪼개져서** 사진이 한 장 더 생긴 것처럼 보였다(1장 → 2장).
+    브라우저의 contenteditable 이 원래 그렇게 동작한다. 사진 뒤에는 편집기가
+    빈 문단을 하나 두므로, 그럴 때는 엔터 없이 그냥 적으면 된다.
+    """
+    try:
+        return bool(
+            frame.evaluate(
+                """() => {
+                    const sel = getSelection();
+                    if (!sel || !sel.anchorNode) return false;
+                    const node = sel.anchorNode.nodeType === 1
+                        ? sel.anchorNode : sel.anchorNode.parentElement;
+                    return !!(node && node.closest('.se-component.se-image'));
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def append_text(page: Page, frame: Frame, text: str, log: LogFn = print, new_line: bool = True) -> bool:
+    """글 **맨 끝에** 한 문단 더 적는다. 들어갔는지 확인하고 돌려준다.
+
+    ⚠️ `human.paste` 가 아니다. 편집기에서 `ctrl+a` 는 칸 하나가 아니라 글 전체를
+    고르므로, 앞서 쓴 제목·사진이 통째로 날아간다.
     """
     human.focus_window(page)
     if new_line:
-        human.press("escape")  # 사진 설명 칸 같은 데서 빠져나온다
-        human.press("ctrl", "end")  # 글 맨 끝으로
-        human.press("enter")
+        _key(page, "Escape")  # 사진 설명 칸 같은 데서 빠져나온다
+        # 커서를 본문으로 되돌린다 — 이걸 빼면 다음 문단이 앞 문단에 붙는다
+        target = _body_target(frame)
+        if not human.click_locator(page, target, "본문", log):
+            try:
+                target.click(timeout=8000)
+            except Exception as error:
+                log(f"     본문을 누르지 못했습니다 ({type(error).__name__})")
+        human.rest(0.4, 1.0)
+        _key(page, "Control", "End")  # 글 맨 끝으로
+        # 사진 블록 안에서 엔터를 치면 그 블록이 쪼개진다. 그때는 치지 않는다
+        if _caret_in_image(frame):
+            log("     커서가 사진 안에 있어 엔터는 건너뜁니다")
+        else:
+            _key(page, "Enter")
     log(f"     글을 적습니다: {text[:20]}...")
-    human.paste_append(text)
+    return _type_into(page, frame, None, text, "본문", log)
 
 
 def insert_image(page: Page, frame: Frame, path, log: LogFn = print) -> bool:
@@ -341,17 +504,22 @@ def write_post(
 
     ⚠️ **완료(발행)는 누르지 않는다.** 적은 상태로 둔다 — 사람이 보고 결정할 일이다.
     `blocks` 는 `[("text", "글"), ("image", "01"), ...]`, `images` 는 이름 → 파일 경로.
+
+    한 칸이라도 **정말 들어갔는지 확인하고** 다음으로 간다. 안 들어간 채로 계속
+    가면 사진만 몇 장 든 빈 글이 남는다.
     """
     human.focus_window(page)
     log(f"     제목을 적습니다: {title}")
-    human.paste_append(title)
+    if not _type_into(page, frame, _editable(frame, TITLE_AREA), title, "제목", log):
+        return False
     human.rest(0.8, 1.6)
-    human.press("enter")  # 제목 칸 → 본문
+    _key(page, "Enter")  # 제목 칸 → 본문
 
     need_newline = False
     for kind, value in blocks:
         if kind == "text":
-            append_text(page, value, log, new_line=need_newline)
+            if not append_text(page, frame, value, log, new_line=need_newline):
+                return False
         elif kind == "image":
             path = images.get(value)
             if path is None:
