@@ -35,9 +35,12 @@ import os
 import shutil
 import stat
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as PlaywrightError
 
 import human
-from blog_write import go_write, write_post
+from blog_write import _open_link, go_write, write_post
 from browser import launch, measure_ip, save_shot, to_pc
 
 from config import BASE_DIR, PROFILE_ROOT, Account, Profile, Settings
@@ -125,7 +128,7 @@ def current_ip(profile: Profile, settings: Settings) -> str | None:
         return None
 
 
-def hold(label: str) -> None:
+def hold(label: str, prompt: str | None = None) -> None:
     """작업을 멈추고 **창을 띄워** 기다린다.
 
     로그인이 끝난 화면을 눈으로 보라고 두는 자리다. 터미널에서는 `pyautogui.alert`,
@@ -136,24 +139,67 @@ def hold(label: str) -> None:
     """
     say("     ---------------------------------------------------")
     say(f"     {label} 창을 열어 둡니다. 눈으로 확인하세요.")
-    say("     확인을 누르면 창을 닫고 다음으로 갑니다.")
+    say(f"     {prompt or '확인을 누르면 창을 닫고 다음으로 갑니다.'}")
     say("     ---------------------------------------------------")
 
     if stop_flag is not None:
         # 화면에서 돌 때는 GUI 가 끼워 준 물음 창이 뜬다
-        ask(f"{label} 창을 다 보셨으면 확인을 누르세요")
+        ask(prompt or f"{label} 창을 다 보셨으면 확인을 누르세요")
     else:
         try:
             import pyautogui
 
             pyautogui.alert(
-                text=f"{label} 로그인 화면을 확인하세요." + chr(10) + "확인을 누르면 창을 닫습니다.",
+                text=prompt or f"{label} 로그인 화면을 확인하세요.\n확인을 누르면 창을 닫습니다.",
                 title="블로그 작업기",
             )
         except Exception:
             # 창을 못 띄우면 터미널로 묻는다
-            ask("     확인을 마쳤으면 Enter: ")
-    say("     창을 닫습니다")
+            ask(f"     {prompt or '확인을 마쳤으면 Enter'}: ")
+    if prompt is None:
+        say("     창을 닫습니다")
+
+
+def _is_news_article(page) -> bool:
+    url = urlsplit(page.url)
+    return url.hostname == "n.news.naver.com" and (
+        url.path.startswith("/article/") or url.path.startswith("/mnews/article/")
+    )
+
+
+def _open_news_and_mail(context) -> None:
+    if stopped():
+        return
+
+    page = context.new_page()
+    say("     네이버 메인으로 이동합니다")
+    page.goto("https://www.naver.com/", wait_until="domcontentloaded", timeout=15000)
+    nap(2)
+    if stopped():
+        return
+
+    say("     네이버 뉴스로 이동합니다")
+    page.goto("https://news.naver.com/", wait_until="domcontentloaded", timeout=15000)
+    link = page.locator(
+        'a[href^="https://n.news.naver.com/mnews/article/"]:visible, '
+        'a[href^="https://n.news.naver.com/article/"]:visible'
+    ).first
+    link.wait_for(state="visible", timeout=8000)
+    if stopped():
+        return
+    article = _open_link(context, page, link, "뉴스 기사", _is_news_article, say)
+    if article is None or not _is_news_article(article):
+        raise RuntimeError("네이버 뉴스 기사 페이지를 확인하지 못했습니다")
+    article.bring_to_front()
+    say("     뉴스 기사를 90초 동안 열어 둡니다")
+    nap(90)
+    if stopped():
+        return
+
+    say("     네이버 메일로 이동합니다")
+    article.goto("https://mail.naver.com/", wait_until="domcontentloaded", timeout=15000)
+    nap(2)
+    say("     브라우저를 닫습니다")
 
 
 def finish_alert(message: str) -> None:
@@ -282,6 +328,7 @@ def run_account(
 
         # 로그인이 됐으면 블로그 탭을 거쳐 글쓰기까지 들어가 둔다.
         # 시험 글 또는 찍고에서 검수된 원고를 편집기에 입력한다
+        wrote_draft = False
         if result == OK:
             say(f"  {account.login_id}: 블로그 → 글쓰기로 들어갑니다")
             page = context.pages[0] if context.pages else None
@@ -303,7 +350,7 @@ def run_account(
                 else:
                     editor, frame = opened
                     try:
-                        _write_queued_draft(api, profile, editor, frame)
+                        wrote_draft = _write_queued_draft(api, profile, editor, frame)
                     except (ZzikkoError, RuntimeError, OSError) as error:
                         say(f"     찍고 원고 처리 실패: {error}")
                 if shot or test_write:
@@ -311,7 +358,14 @@ def run_account(
                     if path:
                         say(f"     화면을 남겼습니다: {path}")
 
-        if keep:
+        if wrote_draft and not settings.headless and not stopped():
+            editor.bring_to_front()
+            hold(account.login_id, "편집기에서 임시저장 또는 발행을 완료한 뒤 확인을 누르면 뉴스와 메일로 이동합니다.")
+            try:
+                _open_news_and_mail(context)
+            except (PlaywrightError, RuntimeError) as error:
+                say(f"     작성 후 이동을 마치지 못했습니다: {error}")
+        elif keep:
             hold(account.login_id)
         return result
 
