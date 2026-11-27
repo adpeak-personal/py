@@ -66,6 +66,49 @@ def _frame_offset(page: Page) -> tuple[float, float, float]:
     )
 
 
+#: 이 PC 에서 가짜 마우스 입력이 통하는지 (한 번만 재고 기억한다)
+_MOUSE_OK: bool | None = None
+
+
+def mouse_works(log=print) -> bool:
+    """**가짜 마우스가 이 PC 에서 통하는지.** 한 번 재고 기억한다.
+
+    ⚠️ 보안 프로그램(nProtect·AhnLab 같은 금융 보안 묶음)이 깔린 PC 에서는
+    가짜 입력이 통째로 막힌다. 그런데 pyautogui 는 **막혀도 예외를 안 낸다** —
+    조용히 아무 일도 안 하고 끝난다. 그래서 전에는 "눌렀다" 고 믿고 넘어갔고,
+    실제로는 아무것도 안 눌렸다. 그게 탭이 안 열리고 글이 안 써지던 원인이다.
+
+    커서를 **지금 자리 그대로** 한 번 옮겨 보고 성공 여부로 가린다. 사람 눈에는
+    아무 일도 일어나지 않는다.
+    """
+    global _MOUSE_OK
+    if _MOUSE_OK is not None:
+        return _MOUSE_OK
+    try:
+        import ctypes
+        import ctypes.wintypes as wintypes
+
+        user32 = ctypes.windll.user32
+        spot = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(spot))
+        # ⚠️ **같은 자리로 옮기면 막힌 PC 에서도 성공한다.** 진짜로 1픽셀 옮겨 봐야
+        #    가린다. 사람 눈에는 안 보이고, 바로 제자리로 되돌린다.
+        step = 1 if spot.x < user32.GetSystemMetrics(0) - 2 else -1
+        user32.SetCursorPos(spot.x + step, spot.y)
+        landed = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(landed))
+        _MOUSE_OK = landed.x == spot.x + step
+        user32.SetCursorPos(spot.x, spot.y)
+    except Exception:
+        _MOUSE_OK = False
+
+    if not _MOUSE_OK:
+        log("     ※ 이 PC 는 가짜 마우스 입력이 막혀 있습니다 (보안 프로그램)."
+            " 브라우저 자체 클릭으로 돕니다")
+    return _MOUSE_OK
+
+
+
 def move_and_click(page: Page, selector: str, log=print) -> bool:
     """그 칸까지 마우스를 **부드럽게** 옮기고 누른다.
 
@@ -83,6 +126,9 @@ def click_locator(page: Page, element, label: str = "", log=print, timeout: int 
     Playwright 가 주는 `bounding_box` 는 iframe 안의 요소라도 맨 위 창 기준이라 그대로 맞는다.
     """
     label = label or "(이름 없음)"
+    # 막힌 PC 면 **바로 물러난다.** 그래야 부르는 쪽이 곧장 브라우저 클릭으로 간다
+    if not mouse_works(log):
+        return False
     try:
         element.wait_for(state="visible", timeout=timeout)
         element.scroll_into_view_if_needed()
@@ -114,13 +160,19 @@ def click_locator(page: Page, element, label: str = "", log=print, timeout: int 
         duration=random.uniform(*MOVE_SECONDS),
         tween=pyautogui.easeInOutQuad,  # 출발·도착에서 느려지는 움직임
     )
+    # ⚠️ **옮겨졌는지 확인한다.** pyautogui 는 막혀도 조용히 성공한 척한다
+    landed = pyautogui.position()
+    if abs(landed[0] - screen_x) > 3 or abs(landed[1] - screen_y) > 3:
+        log(f"     마우스가 안 움직였습니다 ({landed} ≠ 목표). 브라우저 클릭으로 갑니다")
+        return False
+
     time.sleep(random.uniform(0.15, 0.45))  # 누르기 전 멈칫
     pyautogui.click()
     rest(0.3, 0.9)
     return True
 
 
-def paste(text: str) -> None:
+def paste(text: str) -> bool:
     """클립보드로 붙여넣는다.
 
     한 글자씩 치면 간격이 고르고, 한글은 조합 과정이 또 달라서 티가 난다.
@@ -131,12 +183,15 @@ def paste(text: str) -> None:
 
     동작 사이사이를 쉰다 — 복사·전체선택·붙여넣기가 한 호흡에 끝나면 사람 손이 아니다.
     """
+    if not mouse_works():
+        return False
     pyperclip.copy(text)
     rest(0.3, 0.9)
     pyautogui.hotkey("ctrl", "a")
     rest(0.3, 0.9)
     pyautogui.hotkey("ctrl", "v")
     rest(0.3, 0.9)
+    return True
 
 
 def paste_append(text: str) -> None:

@@ -274,7 +274,7 @@ def run_profile(
         say("  !! 아이디가 여러 개 붙어 있습니다. 어드민에서 하나만 남겨주세요")
 
     # ── VPN 을 이 프로필 자리로 옮긴다 (자동이면 명령으로, 아니면 사람에게 부탁)
-    switch_vpn(profile, settings)
+    switch_vpn(profile, settings, log=say)
 
     seen = current_ip(profile, settings)
     if seen is None:
@@ -374,6 +374,17 @@ def clean_pending(api: Zzikko) -> int:
     return done
 
 
+def _bona_watching() -> bool:
+    """보나IP 가 떠 있나. 떠 있으면 **Enter 를 묻지 않는다** —
+    다음 프로필을 시작할 때 `switch_vpn` 이 알아서 지켜보기 때문이다."""
+    try:
+        import bona
+
+        return bona.find_window() is not None
+    except Exception:
+        return False
+
+
 def clean_only() -> int:
     """지우는 것만 한다 — 프로그램을 켤 때와 '삭제 처리' 버튼이 부른다."""
     try:
@@ -435,7 +446,7 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
             say("중지했습니다")
             break
         run_profile(profile, settings, api, tally, shot, keep, test_write)
-        if index < len(profiles) - 1 and not settings.vpn_command:
+        if index < len(profiles) - 1 and not settings.vpn_command and not _bona_watching():
             nxt = profiles[index + 1]
             # 다음 프로필이 **같은 IP** 면 VPN 을 그대로 둬도 된다 (목록이 IP 순으로 온다)
             if nxt.expected_ip and nxt.expected_ip == profile.expected_ip:
