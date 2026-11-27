@@ -55,9 +55,8 @@ class App:
         self.keep = tk.BooleanVar(value=True)
         tk.Checkbutton(bar, text="화면 남기기", variable=self.shot).pack(side="left", padx=(12, 0))
         tk.Checkbutton(bar, text="창 열어두기", variable=self.keep).pack(side="left")
-        # 글쓰기까지 들어간 뒤 시험 글을 적는다 (완료는 누르지 않는다)
-        # 지금은 만드는 중이라 기본으로 켜 둔다 (끄면 글쓰기 화면까지만 간다)
-        self.test_write = tk.BooleanVar(value=True)
+        # 기본은 찍고에서 검수한 원고를 입력한다.
+        self.test_write = tk.BooleanVar(value=False)
         tk.Checkbutton(bar, text="시험 글 쓰기", variable=self.test_write).pack(side="left")
 
         run = tk.Frame(root)
@@ -190,11 +189,7 @@ class App:
         self.worker.start()
 
     def change_ip(self) -> None:
-        """고른 프로필의 **기대 IP 로 보나IP 를 바꾼다.**
-
-        ⚠️ 관리자 권한으로 띄웠을 때만 직접 바뀐다. 아니면 "그 IP 로 바꿔 달라" 고
-        알리고 지켜보다가, 사람이 바꾸면 알아챈다(`bona.switch_to`).
-        """
+        """고른 프로필의 기대 IP로 보나IP를 바꾼다."""
         if self.worker:
             return
         only = self.profile.get()
@@ -211,12 +206,17 @@ class App:
             run_login.say = self.log
             try:
                 import bona
+                from switch_bona_ip import switch_assigned_ip
+
+                if not bona.is_admin():
+                    self.log("자동 IP 변경은 작업기를 관리자 권한으로 실행해 주세요")
+                    return
 
                 if bona.find_window() is None:
                     self.log("보나IP 창을 찾지 못했습니다. 프로그램을 켜 주세요")
                     return
                 self.log(f"[{only}] 의 IP 는 {want} 입니다")
-                bona.switch_to(want, log=self.log)
+                self.log(switch_assigned_ip(want))
             except Exception as error:
                 self.log(f"IP 를 바꾸지 못했습니다. {type(error).__name__}: {error}")
 

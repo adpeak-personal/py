@@ -104,6 +104,23 @@ class Zzikko:
             raise ZzikkoError(f"IP 를 기록하지 못했습니다({res.status_code}): {self._message(res)}")
 
     # ------------------------------------------------------------------
+    def claim_draft(self, profile: Profile) -> dict | None:
+        res = self.session.post(
+            f"{self.base}/admin/blog/runner/drafts/claim",
+            json={"profileId": profile.id}, timeout=20,
+        )
+        if not res.ok:
+            raise ZzikkoError(f"원고를 가져오지 못했습니다({res.status_code}): {self._message(res)}")
+        return res.json()["item"]
+
+    def finish_draft(self, draft: dict, ok: bool) -> None:
+        res = self.session.post(
+            f"{self.base}/admin/blog/runner/drafts/{draft['id']}/result",
+            json={"token": draft["token"], "ok": ok}, timeout=20,
+        )
+        if not res.ok:
+            raise ZzikkoError(f"원고 상태를 저장하지 못했습니다({res.status_code}): {self._message(res)}")
+
     def report_login(self, account: Account, ok: bool, profile: str | None = None) -> None:
         """로그인 결과를 알린다. 실패로 보고하면 그 계정이 '쓸 수 없음'으로 내려간다."""
         body: dict[str, object] = {"accountId": account.id, "ok": ok}

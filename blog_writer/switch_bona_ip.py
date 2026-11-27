@@ -62,6 +62,16 @@ def switch_ip(window, target):
     raise RuntimeError(f"30초 안에 {target}의 사용 상태를 확인하지 못했습니다.")
 
 
+def switch_assigned_ip(target):
+    from pywinauto import Desktop
+
+    window = Desktop(backend="win32").window(title_re=r"^보나IP(?:\s*-.*)?$")
+    window.wait("ready", timeout=5)
+    if window.is_minimized():
+        window.restore()
+    return switch_ip(window, str(IPv4Address(target)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ip", type=IPv4Address, help="전환할 보나IP 주소")
@@ -77,13 +87,7 @@ def main():
         )
 
     try:
-        from pywinauto import Desktop
-
-        window = Desktop(backend="win32").window(title_re=r"^보나IP(?:\s*-.*)?$")
-        window.wait("ready", timeout=5)
-        if window.is_minimized():
-            window.restore()
-        print(switch_ip(window, str(args.ip)))
+        print(switch_assigned_ip(args.ip))
     except ImportError:
         print("pywinauto 패키지를 설치해 주세요. python -m pip install pywinauto", file=sys.stderr)
         return 1

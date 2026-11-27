@@ -21,6 +21,8 @@ import random
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import TemporaryDirectory
 
 # 윈도우 콘솔은 cp949 다. 출력을 파일로 넘기면 한글·기호에서 터지므로 미리 막아 둔다
 for stream in (sys.stdout, sys.stderr):
@@ -171,6 +173,43 @@ def finish_alert(message: str) -> None:
         ask("확인을 마쳤으면 Enter: ")
 
 
+def _draft_card(card: dict, folder: Path) -> Path | None:
+    from cards import Deck, esc
+
+    rows = [[esc(value) for value in row] for row in card["rows"]]
+    with Deck(out_dir=folder, log=say) as deck:
+        return deck.table("", card["title"], card["columns"], rows, foot=card["source"])
+
+
+def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> bool:
+    draft = api.claim_draft(profile)
+    if draft is None:
+        say("     작성 대기 원고가 없습니다. 편집기를 열어 둡니다.")
+        return False
+
+    done = False
+    say(f"     찍고 원고 #{draft['id']} 입력을 시작합니다")
+    try:
+        with TemporaryDirectory(prefix="zzikko-blog-") as folder:
+            # 카드용 Playwright는 편집기와 별도 스레드에서 실행한다.
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                image = executor.submit(_draft_card, draft["card"], Path(folder)).result()
+            if image is None:
+                raise RuntimeError("원고의 시세표 이미지를 만들지 못했습니다")
+            blocks = [
+                *(("text", line) for line in draft["intro"].splitlines() if line.strip()),
+                ("image", "prices"),
+                *(("text", line) for line in draft["outro"].splitlines() if line.strip()),
+            ]
+            done = write_post(editor, frame, draft["title"], blocks, {"prices": image}, log=say)
+    finally:
+        api.finish_draft(draft, done)
+    if not done:
+        say("     원고 입력을 마치지 못해 작성 대기열로 돌렸습니다")
+        human.call_human()
+    return done
+
+
 def run_account(
     profile: Profile,
     account: Account,
@@ -223,7 +262,7 @@ def run_account(
                 say(f"     보고 실패: {error}")
 
         # 로그인이 됐으면 블로그 탭을 거쳐 글쓰기까지 들어가 둔다.
-        # 글은 쓰지 않는다 — 제목 칸에 커서를 두고 멈춘다
+        # 시험 글 또는 찍고에서 검수된 원고를 편집기에 입력한다
         if result == OK:
             say(f"  {account.login_id}: 블로그 → 글쓰기로 들어갑니다")
             page = context.pages[0] if context.pages else None
@@ -242,6 +281,12 @@ def run_account(
                     if not done:
                         say(f"  {account.login_id}: 시험 글을 다 적지 못했습니다")
                         human.call_human()
+                else:
+                    editor, frame = opened
+                    try:
+                        _write_queued_draft(api, profile, editor, frame)
+                    except (ZzikkoError, RuntimeError, OSError) as error:
+                        say(f"     찍고 원고 처리 실패: {error}")
                 if shot or test_write:
                     path = save_shot(context, f"{account.login_id}-write")
                     if path:
@@ -432,7 +477,7 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
         f" / 화면 남기기 {'켬' if shot else '끔'}"
     )
     if not test_write:
-        say("  (시험 글 쓰기가 꺼져 있어 글쓰기 화면까지만 갑니다)")
+        say("  찍고에서 선택한 프로필의 작성 대기 원고를 가져옵니다")
     _say_bona_mode()
 
     api = Zzikko(settings)
