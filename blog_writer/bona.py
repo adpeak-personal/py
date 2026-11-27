@@ -221,6 +221,149 @@ def wait_until_ip(ip: str, log=print, timeout: float = 300.0, quiet: bool = Fals
     return False
 
 
+# ── 관리자 권한이면 직접 바꾼다 ───────────────────────────
+#
+# 사장님이 찾아낸 길이다(`switch_bona_ip.py`). **관리자 권한으로 띄우면** 목록을
+# 읽고 누르는 게 전부 통한다. 권한이 없으면 목록이 0줄로 읽히고 클릭도 걸러진다.
+#
+# 순서도 중요하다 — **더블클릭이 아니라 "그 줄 체크 → IP변경 버튼"** 이다.
+# (사람이 손으로 할 때의 "체크 → Tab 10번 → 스페이스" 와 같은 길이다)
+
+LIST_COL_IP = 0
+LIST_COL_STATE = 3      # '사용' / '대기'
+STATE_IN_USE = "사용"
+
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _client_window():
+    """pywinauto 로 잡은 보나IP 창. 못 잡으면 None."""
+    try:
+        from pywinauto import Desktop
+    except ImportError:
+        return None
+    try:
+        window = Desktop(backend="win32").window(title_re=r"^보나IP(?:\s*-.*)?$")
+        window.wait("ready", timeout=5)
+        if window.is_minimized():
+            window.restore()
+        return window
+    except Exception:
+        return None
+
+
+def list_ips(log=print) -> list[tuple[str, str]]:
+    """목록을 읽어 `[(IP, 상태), ...]`. **관리자 권한이 있어야 읽힌다.**
+
+    권한이 없으면 0줄로 나온다(오류가 아니라 빈 목록이다 — 그래서 더 위험하다).
+    """
+    window = _client_window()
+    if window is None:
+        return []
+    try:
+        view = window.child_window(class_name=LIST_CLASS).wrapper_object()
+        rows = []
+        for index in range(view.item_count()):
+            rows.append((
+                view.get_item(index, LIST_COL_IP).text().strip(),
+                view.get_item(index, LIST_COL_STATE).text().strip(),
+            ))
+        return rows
+    except Exception as error:
+        log(f"     목록을 읽지 못했습니다 ({type(error).__name__})")
+        return []
+
+
+def drive_switch(ip: str, log=print, timeout: float = 30.0) -> bool:
+    """보나IP 를 **직접 몰아서** 그 IP 로 바꾼다 (관리자 권한 필요).
+
+    ⚠️ 클라이언트가 '사용' 이라고 해도 **터널이 아직일 수 있다.** 실측에서 창이
+    먼저 바뀌고 실제 IP 는 뒤늦게 따라온 적이 있다. 그래서 '사용' 을 본 뒤에도
+    **밖에서 보이는 IP** 가 같아질 때까지 한 번 더 기다린다.
+    """
+    window = _client_window()
+    if window is None:
+        log("     보나IP 창을 잡지 못했습니다 (pywinauto)")
+        return False
+
+    try:
+        view = window.child_window(class_name=LIST_CLASS).wrapper_object()
+        addresses = [view.get_item(i, LIST_COL_IP).text().strip() for i in range(view.item_count())]
+    except Exception as error:
+        log(f"     목록을 읽지 못했습니다 ({type(error).__name__})")
+        return False
+
+    if not addresses:
+        log("     목록이 비어 있습니다. **관리자 권한으로 띄웠는지** 보세요")
+        return False
+
+    matches = [i for i, value in enumerate(addresses) if value == ip]
+    if len(matches) != 1:
+        log(f"     목록에서 {ip} 를 하나로 못 찾았습니다 (찾은 줄 {len(matches)}개 / 전체 {len(addresses)}줄)")
+        return False
+    row = matches[0]
+
+    if view.get_item(row, LIST_COL_STATE).text().strip() == STATE_IN_USE:
+        log(f"  이미 {ip} 를 쓰고 있습니다")
+        return _confirm_real(ip, log)
+
+    buttons = [c for c in window.descendants()
+               if c.is_visible() and c.window_text().strip() == "IP변경"]
+    if len(buttons) != 1 or not buttons[0].is_enabled():
+        log("     'IP변경' 버튼을 찾지 못했거나 눌 수 없는 상태입니다")
+        return False
+
+    # ⚠️ **목표 줄 하나만 체크된 상태**를 만든다. 둘이 체크돼 있으면 엉뚱한 데로 간다
+    items = [view.get_item(i) for i in range(view.item_count())]
+    for index, item in enumerate(items):
+        if index != row and item.is_checked():
+            item.uncheck()
+    if not items[row].is_checked():
+        items[row].check()
+
+    checked = [item.text().strip() for item in items if item.is_checked()]
+    if checked != [ip]:
+        log(f"     체크 상태가 어긋납니다 (지금 체크: {checked}). 누르지 않습니다")
+        return False
+
+    log(f"  {ip} 로 바꿉니다 ({row}번 줄 체크 → IP변경)")
+    buttons[0].click_input()
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.5)
+        try:
+            again = [view.get_item(i, LIST_COL_IP).text().strip() for i in range(view.item_count())]
+            here = again.index(ip) if ip in again else -1
+            if here >= 0 and view.get_item(here, LIST_COL_STATE).text().strip() == STATE_IN_USE:
+                return _confirm_real(ip, log)
+        except Exception:
+            continue
+
+    log(f"     {timeout:.0f}초 안에 '사용' 으로 안 바뀌었습니다")
+    return False
+
+
+def _confirm_real(ip: str, log, timeout: float = 30.0) -> bool:
+    """클라이언트 말고 **밖에서 보이는 IP** 로 한 번 더 확인한다."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        real = public_ip()
+        if real == ip:
+            log(f"  바뀌었습니다: {ip} (실제 확인)")
+            return True
+        if real:
+            log(f"     클라이언트는 {ip} 인데 실제로는 {real} 입니다. 기다립니다")
+        time.sleep(2.0)
+    log(f"     실제 IP 가 {ip} 가 되지 않았습니다 (지금 {public_ip()})")
+    return False
+
+
 # ── 줄 ↔ IP 대응 ─────────────────────────────────────────
 def load_rows() -> dict[str, int]:
     try:
@@ -237,7 +380,17 @@ def save_rows(rows: dict[str, int]) -> None:
 
 
 def switch_to(ip: str, log=print, timeout: float = 300.0) -> bool:
-    """그 IP 가 될 때까지. 자동으로 못 바꾸므로 **사람에게 부탁하고 지켜본다.**"""
+    """그 IP 로 바꾼다 — **되면 직접, 안 되면 사람에게 부탁하고 지켜본다.**
+
+      1. 관리자 권한 + pywinauto → 목록을 읽고 직접 누른다
+      2. 아니면 → 사람이 바꾸는 걸 지켜보다 이어간다
+    """
+    if is_admin():
+        if drive_switch(ip, log):
+            return True
+        log("     직접 바꾸지 못했습니다. 사람 손으로 부탁드립니다")
+    else:
+        log("     (관리자 권한으로 띄우면 IP 전환까지 자동으로 합니다)")
     return wait_until_ip(ip, log, timeout)
 
 

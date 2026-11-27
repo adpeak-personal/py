@@ -374,6 +374,25 @@ def clean_pending(api: Zzikko) -> int:
     return done
 
 
+def _say_bona_mode() -> None:
+    """보나IP 를 자동으로 바꿀 수 있는 상태인지 한 줄로 알린다.
+
+    ⚠️ 목록 읽기·누르기가 **관리자 권한일 때만** 된다. 권한이 없으면 목록이
+    오류가 아니라 **0줄로** 읽혀서, 모르면 "IP 가 없다" 로 헷갈린다.
+    """
+    try:
+        import bona
+    except Exception:
+        return
+    if bona.find_window() is None:
+        return
+    if bona.is_admin():
+        say(f"  보나IP: 자동 전환 켬 (줄 {len(bona.list_ips())}개)")
+    else:
+        say("  보나IP: 자동 전환 끔 — 관리자 권한으로 띄우면 IP 도 알아서 바꿉니다")
+        say("     (지금은 바꿀 때가 되면 알려드리고, 바뀌면 이어갑니다)")
+
+
 def _bona_watching() -> bool:
     """보나IP 가 떠 있나. 떠 있으면 **Enter 를 묻지 않는다** —
     다음 프로필을 시작할 때 `switch_vpn` 이 알아서 지켜보기 때문이다."""
@@ -414,6 +433,7 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
     )
     if not test_write:
         say("  (시험 글 쓰기가 꺼져 있어 글쓰기 화면까지만 갑니다)")
+    _say_bona_mode()
 
     api = Zzikko(settings)
     try:
