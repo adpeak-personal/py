@@ -197,20 +197,29 @@ def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> bool:
     say(f"     찍고 원고 #{draft['id']} 입력을 시작합니다")
     try:
         with TemporaryDirectory(prefix="zzikko-blog-") as folder:
-            cards = {"prices": draft["card"]}
+            sections = [{"text": draft["intro"], "card": draft["card"]}]
+            sections.extend(draft.get("morePrices", []))
             if draft.get("comparison"):
-                cards["comparison"] = draft["comparison"]
+                sections.append({"text": draft.get("middle", ""), "card": draft["comparison"]})
+            elif draft.get("middle"):
+                sections.append({"text": draft["middle"]})
+            sections.extend(draft.get("details", []))
+            sections.append({"text": draft["outro"]})
+            cards = {}
+            blocks = []
+            for index, section in enumerate(sections):
+                blocks.extend(("text", line) for line in section["text"].splitlines() if line.strip())
+                if "card" in section:
+                    key = f"card-{index}"
+                    cards[key] = section["card"]
+                    blocks.append(("image", key))
+            if draft.get("links"):
+                blocks.append(("text", "출처 및 참고 링크"))
+                for link in draft["links"]:
+                    blocks.extend([("text", link["title"]), ("text", link["url"])])
             # 카드용 Playwright는 편집기와 별도 스레드에서 실행한다.
             with ThreadPoolExecutor(max_workers=1) as executor:
                 images = executor.submit(_draft_cards, cards, Path(folder)).result()
-            blocks = [
-                *(("text", line) for line in draft["intro"].splitlines() if line.strip()),
-                ("image", "prices"),
-                *(("text", line) for line in draft.get("middle", "").splitlines() if line.strip()),
-            ]
-            if "comparison" in images:
-                blocks.append(("image", "comparison"))
-            blocks.extend(("text", line) for line in draft["outro"].splitlines() if line.strip())
             done = write_post(editor, frame, draft["title"], blocks, images, log=say)
     finally:
         api.finish_draft(draft, done)
