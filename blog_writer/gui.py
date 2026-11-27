@@ -37,6 +37,8 @@ class App:
         self.worker: threading.Thread | None = None
         # 사람에게 물을 때 쓰는 자리 (워커가 걸어 두고 기다린다)
         self.answered = threading.Event()
+        #: 이름 → 기대 IP (목록을 받을 때 채운다)
+        self.profile_ip: dict[str, str] = {}
 
         bar = tk.Frame(root)
         bar.pack(fill="x", padx=10, pady=(10, 6))
@@ -65,6 +67,7 @@ class App:
         self.stop_btn = tk.Button(run, text="중지", width=10, command=self.ask_stop, state="disabled")
         self.stop_btn.pack(side="left", padx=(8, 0))
         tk.Button(run, text="IP 확인", width=10, command=self.check_ip).pack(side="left", padx=(8, 0))
+        tk.Button(run, text="IP 변경", width=10, command=self.change_ip).pack(side="left", padx=(8, 0))
         tk.Button(run, text="삭제 처리", width=10, command=self.clean).pack(side="left", padx=(8, 0))
         self.status = tk.Label(run, text="대기 중", anchor="w", fg="#666")
         self.status.pack(side="left", padx=(12, 0))
@@ -127,7 +130,10 @@ class App:
                 api = Zzikko(Settings.load())
                 api.login()
                 res = api.session.get(f"{api.base}/admin/blog/profiles", timeout=20)
-                names = [p["name"] for p in res.json().get("items", []) if p["active"]]
+                items = [p for p in res.json().get("items", []) if p["active"]]
+                names = [p["name"] for p in items]
+                # 이름 → 기대 IP. 'IP 변경' 버튼이 쓴다
+                self.profile_ip = {p["name"]: (p.get("expectedIp") or "") for p in items}
             except (ZzikkoError, FileNotFoundError, ValueError) as error:
                 self.log(f"프로필을 받지 못했습니다: {error}")
                 return
@@ -182,6 +188,43 @@ class App:
 
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
+
+    def change_ip(self) -> None:
+        """고른 프로필의 **기대 IP 로 보나IP 를 바꾼다.**
+
+        ⚠️ 관리자 권한으로 띄웠을 때만 직접 바뀐다. 아니면 "그 IP 로 바꿔 달라" 고
+        알리고 지켜보다가, 사람이 바꾸면 알아챈다(`bona.switch_to`).
+        """
+        if self.worker:
+            return
+        only = self.profile.get()
+        if only == ALL:
+            self.log("IP 변경은 프로필을 하나 골라야 합니다")
+            return
+        want = self.profile_ip.get(only, "")
+        if not want:
+            self.log(f"[{only}] 에 기대 IP 가 없습니다. 찍고 어드민에서 넣거나,")
+            self.log("   그 IP 로 맞춰 두고 한 번 돌리면 그때 기록됩니다")
+            return
+
+        def work() -> None:
+            run_login.say = self.log
+            try:
+                import bona
+
+                if bona.find_window() is None:
+                    self.log("보나IP 창을 찾지 못했습니다. 프로그램을 켜 주세요")
+                    return
+                self.log(f"[{only}] 의 IP 는 {want} 입니다")
+                bona.switch_to(want, log=self.log)
+            except Exception as error:
+                self.log(f"IP 를 바꾸지 못했습니다. {type(error).__name__}: {error}")
+
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+        self.start_btn.configure(state="disabled")
+        self.status.configure(text="IP 바꾸는 중…", fg="#c2410c")
+
 
     def check_ip(self) -> None:
         if self.worker:
