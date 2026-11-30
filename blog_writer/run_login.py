@@ -219,11 +219,16 @@ def finish_alert(message: str) -> None:
         ask("확인을 마쳤으면 Enter: ")
 
 
-def _draft_cards(cards: dict, folder: Path) -> dict[str, Path]:
+def _draft_cards(cards: dict, folder: Path, skin: int = 0) -> dict[str, Path]:
+    """원고에 딸린 시세표를 그림으로 만든다.
+
+    `skin` 은 이 블로그가 쓰는 양식 번호다. 블로그마다 달라야 **열다섯 개가 다
+    똑같아 보이지 않는다** (`skins.py` 참고).
+    """
     from cards import Deck, esc
 
     images = {}
-    with Deck(out_dir=folder, log=say) as deck:
+    with Deck(skin=skin, out_dir=folder, log=say) as deck:
         for key, card in cards.items():
             rows = [[esc(value) for value in row] for row in card["rows"]]
             image = deck.table("", card["title"], card["columns"], rows, foot=card["source"])
@@ -265,7 +270,7 @@ def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> bool:
                     blocks.extend([("text", link["title"]), ("text", link["url"])])
             # 카드용 Playwright는 편집기와 별도 스레드에서 실행한다.
             with ThreadPoolExecutor(max_workers=1) as executor:
-                images = executor.submit(_draft_cards, cards, Path(folder)).result()
+                images = executor.submit(_draft_cards, cards, Path(folder), profile.skin).result()
             done = write_post(editor, frame, draft["title"], blocks, images, log=say)
     finally:
         api.finish_draft(draft, done)

@@ -67,6 +67,7 @@ class Zzikko:
                     user_agent=row.get("userAgent") or "",
                     expected_ip=row.get("expectedIp") or "",
                     vpn_location=row.get("vpnLocation") or "",
+                    skin=int(row.get("skin") or 0),
                     accounts=[
                         Account(
                             id=a["id"],

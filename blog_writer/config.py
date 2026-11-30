@@ -99,6 +99,9 @@ class Profile:
     expected_ip: str = ""
     # VPN 에서 고를 자리 이름 (자동 전환에 쓴다)
     vpn_location: str = ""
+    # 이 블로그가 쓰는 **양식 번호** (`skins.py`). 0 이면 1번으로 그린다.
+    # ⚠️ 한 번 정해지면 바꾸지 않는다 — 블로그 생김새가 하루아침에 달라진다
+    skin: int = 0
     accounts: list[Account] = field(default_factory=list)
 
     def dir_for(self, account: "Account") -> Path:
