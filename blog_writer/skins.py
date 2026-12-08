@@ -4,10 +4,13 @@
 건 정상이다(사람도 그렇게 쓴다). 위험한 건 **블로그 열다섯 개가 다 똑같아
 보이는 것**이라, 여기서 갈라 놓는다.
 
-양식 하나가 정하는 것:
+양식 하나가 정하는 것이 둘로 갈려 있다. **각자 그리는 쪽이 들고 있는다:**
 
-  - 그림: 글꼴 · 색 · 폭 · 배치 · 인트로 비율
-  - 글  : 문단 수 · 사진 수 · 섞는 차례 · 말투 · 숫자 적는 법
+  - **그림**(여기): 글꼴 · 색 · 폭 · 배치 · 인트로 비율 — 그림을 뽑는 건 작업기다
+  - **글**(`zzikko/backend/src/lib/blog/skins.ts`): 섞는 차례 · 말투 — 원고는 서버가 만든다
+
+양쪽이 주고받는 건 **번호 하나뿐**이다(`blog_profiles.skin`). 그래서 작업기가 말투를,
+서버가 CSS 를 알 이유가 없다.
 
 ⚠️ **글꼴은 사슬 끝이 반드시 윈도우 기본 글꼴이어야 한다.** 나눔스퀘어나 Noto
    는 이 PC 에만 깔려 있다. 노트북에서 돌리면 없는 글꼴이라 글자가 네모로
@@ -39,11 +42,9 @@ class Skin:
     width: int
     intro: tuple[int, int]
     head: str  # plain | wide | band | rule | mast | pillar
-    #: 글 쪽
-    para: int
-    shots: int
-    order: str
-    tone: str
+    #: 글에 적히는 금액 표기. 표에 찍히는 금액(`money`)이 이걸 따른다.
+    #: ⚠️ 서버 `lib/blog/skins.ts` 의 `num` 과 **같은 값**이어야 한다 —
+    #:    한쪽만 고치면 본문은 "25만원", 바로 아래 표는 "250,000원" 이 된다.
     num: str  # 만원 | 원 | 띄
     dark: bool = False
 
@@ -81,27 +82,27 @@ class Skin:
 
 SKINS: list[Skin] = [
     Skin(1, "박스 카드", SAFE_GOTHIC, "#2563eb", "#60a5fa", 900, (900, 600),
-         "plain", para=3, shots=2, order="글·사진·글·사진·글", tone="합니다체", num="만원"),
+         "plain", num="만원"),
     Skin(2, "좌우 분할", f"'NanumSquare',{SAFE_GOTHIC}", "#0d9488", "#5eead4", 860, (900, 600),
-         "wide", para=2, shots=3, order="사진·글·사진·글·사진", tone="해요체", num="원"),
+         "wide", num="원"),
     Skin(3, "상단 색 띠", f"'Noto Sans KR',{SAFE_GOTHIC}", "#4f46e5", "#a5b4fc", 920, (880, 660),
-         "band", para=3, shots=2, order="사진·글·사진·글·글", tone="합니다체", num="만원"),
+         "band", num="만원"),
     Skin(4, "명조 미니멀", f"'Noto Serif KR',{SAFE_MYUNGJO}", "#b91c1c", "#fca5a5", 960, (960, 540),
-         "rule", para=4, shots=1, order="글·글·사진·글·글", tone="간결체", num="만원"),
+         "rule", num="만원"),
     Skin(5, "줄무늬", "Dotum,'돋움'", "#ea580c", "#fdba74", 880, (800, 800),
-         "plain", para=2, shots=2, order="글·사진·글·사진", tone="해요체", num="원"),
+         "plain", num="원"),
     Skin(6, "왼쪽 색 기둥", "Gulim,'굴림'", "#0369a1", "#7dd3fc", 900, (900, 600),
-         "pillar", para=3, shots=3, order="글·사진·글·사진·글·사진", tone="합니다체", num="띄"),
+         "pillar", num="띄"),
     Skin(7, "신문 제호", SAFE_MYUNGJO, "#334155", "#94a3b8", 940, (940, 560),
-         "mast", para=4, shots=2, order="글·글·사진·글·사진", tone="간결체", num="만원"),
+         "mast", num="만원"),
     Skin(8, "어두운 카드", f"'Malgun Gothic Semilight',{SAFE_GOTHIC}", "#fbbf24", "#fcd34d",
          880, (880, 880),
-         "plain", para=2, shots=3, order="사진·글·사진·사진·글", tone="해요체", num="원",
+         "plain", num="원",
          dark=True),
     Skin(9, "날짜 큰 숫자", f"'New Gulim',Gulim,'굴림'", "#7c3aed", "#c4b5fd", 900, (900, 600),
-         "plain", para=3, shots=2, order="사진·글·글·사진·글", tone="합니다체", num="띄"),
+         "plain", num="띄"),
     Skin(10, "원형 배지", f"'HY헤드라인M',Dotum,'돋움'", "#be185d", "#f9a8d4", 920, (920, 580),
-         "plain", para=2, shots=2, order="사진·글·사진·글", tone="해요체", num="만원"),
+         "plain", num="만원"),
 ]
 
 _BY_NO = {s.no: s for s in SKINS}
