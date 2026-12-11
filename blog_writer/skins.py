@@ -42,9 +42,10 @@ class Skin:
     width: int
     intro: tuple[int, int]
     head: str  # plain | wide | band | rule | mast | pillar
-    #: 글에 적히는 금액 표기. 표에 찍히는 금액(`money`)이 이걸 따른다.
-    #: ⚠️ 서버 `lib/blog/skins.ts` 의 `num` 과 **같은 값**이어야 한다 —
-    #:    한쪽만 고치면 본문은 "25만원", 바로 아래 표는 "250,000원" 이 된다.
+    #: 금액 표기 — `deck.money()` 로 숫자를 직접 넘길 때만 쓴다.
+    #: ⚠️ **블로그 시세표는 이걸 안 쓴다.** 서버가 "250,000원" 처럼 글자로 만들어 보내고
+    #:    작업기는 그대로 그린다(`run_login.py` 의 `_draft_cards`). 블로그 글의 금액
+    #:    표기를 바꾸려면 서버 `lib/blog/skins.ts` 를 고쳐야 한다.
     num: str  # 만원 | 원 | 띄
     dark: bool = False
 
