@@ -37,6 +37,10 @@ BASE_DIR = Path(__file__).resolve().parent
 ROWS_FILE = BASE_DIR / "bona_rows.json"
 
 WINDOW_TITLE = "보나IP"
+#: 로그인하기 전의 창 제목. 로그인하면 `보나IP - <아이디>` 창이 대신 뜬다
+LOGIN_TITLE = "보나IP - 로그인"
+#: 로그인이 끝나고 터널까지 붙었을 때 '접속상태' 에 들어 있는 글자
+CONNECTED = "연결 성공"
 LIST_CLASS = "SysListView32"
 EDIT_CLASS = "Edit"
 
@@ -62,9 +66,13 @@ class _GuiInfo(ctypes.Structure):
 
 
 # ── 창 찾기·읽기 (사람이 PC 를 써도 안전하다) ─────────────
-def find_window() -> int | None:
-    """보나IP 창 손잡이. 없으면 None."""
-    found: list[int] = []
+def _windows() -> list[tuple[int, str]]:
+    """지금 **보이는** 보나IP 창들 — `(손잡이, 제목)`. 최소화해 둔 것도 들어간다.
+
+    ⚠️ 보나IP 는 창을 **둘** 갖고 있다. `보나IP - 로그인` 과 `보나IP - <아이디>` 다.
+    둘 다 늘 만들어져 있고 로그인 여부에 따라 하나만 보인다. 그래서 '보이는지' 로 가른다.
+    """
+    found: list[tuple[int, str]] = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def visit(hwnd, _):
@@ -73,12 +81,30 @@ def find_window() -> int | None:
             buffer = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buffer, length + 1)
             if buffer.value.startswith(WINDOW_TITLE) and user32.IsWindowVisible(hwnd):
-                found.append(hwnd)
-                return False
+                found.append((hwnd, buffer.value.strip()))
         return True
 
     user32.EnumWindows(visit, 0)
-    return found[0] if found else None
+    return found
+
+
+def find_window() -> int | None:
+    """**로그인된** 보나IP 창(IP 목록이 있는 쪽). 로그인 전이면 None.
+
+    제목이 `보나IP - <아이디>` 인 것만 본다. 안내 팝업을 이 창으로 잘못 알지 않게.
+    """
+    return next((h for h, title in _windows()
+                 if title.startswith(f"{WINDOW_TITLE} - ") and title != LOGIN_TITLE), None)
+
+
+def find_login_window() -> int | None:
+    """로그인 창. 이미 로그인돼 있으면 None."""
+    return next((h for h, title in _windows() if title == LOGIN_TITLE), None)
+
+
+def is_running() -> bool:
+    """보나IP 가 떠 있나 (로그인했든 안 했든)."""
+    return bool(_windows())
 
 
 def _children(hwnd: int) -> list[tuple[int, str, int, int]]:
@@ -241,14 +267,17 @@ def is_admin() -> bool:
         return False
 
 
-def _client_window():
-    """pywinauto 로 잡은 보나IP 창. 못 잡으면 None."""
+def _client_window(hwnd: int | None = None):
+    """pywinauto 로 잡은 보나IP 창. 못 잡으면 None. 안 넘기면 로그인된 창이다."""
+    hwnd = hwnd or find_window()
+    if not hwnd:
+        return None
     try:
         from pywinauto import Desktop
     except ImportError:
         return None
     try:
-        window = Desktop(backend="win32").window(title_re=r"^보나IP(?:\s*-.*)?$")
+        window = Desktop(backend="win32").window(handle=hwnd)
         window.wait("ready", timeout=5)
         if window.is_minimized():
             window.restore()
@@ -361,6 +390,96 @@ def _confirm_real(ip: str, log, timeout: float = 30.0) -> bool:
             log(f"     클라이언트는 {ip} 인데 실제로는 {real} 입니다. 기다립니다")
         time.sleep(2.0)
     log(f"     실제 IP 가 {ip} 가 되지 않았습니다 (지금 {public_ip()})")
+    return False
+
+
+# ── 로그인·로그아웃 ───────────────────────────────────────
+#
+# 보나IP 는 **로그인하는 순간 고정 IP 가 붙고, 로그아웃하면 풀린다.** 그래서 작업할 때만
+# 로그인하고 끝나면 나온다. 아이디·비밀번호는 보나IP 가 저장해 둔 것을 쓴다 —
+# 여기서는 **버튼만 누른다.** 비밀번호를 읽거나 적지 않는다.
+
+def _press(hwnd: int, name: str, log=print) -> bool:
+    """그 창에서 이름이 `name` 인 버튼을 하나 찾아 누른다 (관리자 권한 필요)."""
+    window = _client_window(hwnd)
+    if window is None:
+        log("     보나IP 창을 잡지 못했습니다 (pywinauto)")
+        return False
+    try:
+        buttons = [c for c in window.descendants(class_name="Button")
+                   if c.is_visible() and c.window_text().strip() == name]
+        if len(buttons) != 1 or not buttons[0].is_enabled():
+            log(f"     '{name}' 버튼을 찾지 못했거나 눌 수 없는 상태입니다")
+            return False
+        window.set_focus()  # 다른 창에 가려져 있으면 클릭이 그쪽에 꽂힌다
+        buttons[0].click_input()
+        return True
+    except Exception as error:
+        log(f"     '{name}' 버튼을 누르지 못했습니다 ({type(error).__name__})")
+        return False
+
+
+def connected() -> bool:
+    """로그인돼 있고 터널까지 붙었나."""
+    hwnd = find_window()
+    return bool(hwnd and CONNECTED in window_status(hwnd) and window_ip(hwnd))
+
+
+def ensure_login(log=print, stopped=lambda: False, timeout: float = 90.0) -> bool:
+    """로그인돼 있지 않으면 로그인하고, **연결될 때까지** 기다린다.
+
+    관리자 권한이 없으면 버튼을 못 누르므로 사람이 누르기를 기다린다.
+    """
+    if connected():
+        return True
+
+    login = find_login_window()
+    if find_window() is None:
+        if login is None:
+            log("  보나IP 창을 찾지 못했습니다. 프로그램을 켜 주세요")
+            return False
+        if is_admin():
+            log("  보나IP 에 로그인합니다")
+            if not _press(login, "로그인", log):
+                return False
+        else:
+            timeout = max(timeout, 300.0)
+            log("  보나IP 에서 로그인 버튼을 눌러 주세요 (관리자 권한이면 자동으로 누릅니다)")
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if stopped():
+            return False
+        if connected():
+            log(f"  보나IP 로그인됨: {window_ip()}")
+            return True
+        time.sleep(1.0)
+
+    log(f"  {timeout:.0f}초 안에 보나IP 로그인이 끝나지 않았습니다. 보나IP 창에 뜬 안내를 확인해 주세요")
+    return False
+
+
+def logout(log=print, timeout: float = 20.0) -> bool:
+    """로그아웃해서 고정 IP 를 푼다. 로그인돼 있지 않으면 할 일이 없다.
+
+    ⚠️ 눌렀다고 믿지 않는다. 로그인된 창이 사라지고 로그인 창이 돌아와야 성공이다.
+    """
+    hwnd = find_window()
+    if hwnd is None:
+        return True
+    if not is_admin():
+        log("  보나IP 에서 로그아웃을 눌러 주세요 (관리자 권한이면 자동으로 누릅니다)")
+        return False
+
+    log("  보나IP 에서 로그아웃합니다")
+    if _press(hwnd, "로그아웃", log):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if find_window() is None and find_login_window() is not None:
+                log("  보나IP 로그아웃됨")
+                return True
+            time.sleep(0.5)
+    log("  !! 보나IP 로그아웃을 확인하지 못했습니다. 직접 로그아웃해 주세요")
     return False
 
 

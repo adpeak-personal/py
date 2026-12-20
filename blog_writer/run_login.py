@@ -46,7 +46,7 @@ from browser import launch, measure_ip, save_shot, to_pc
 from config import BASE_DIR, PROFILE_ROOT, Account, Profile, Settings
 from testdata import BLOCKS, TITLE, test_images
 from naver_login import FAILED, NEED_HUMAN, OK, login, logged_in
-from vpn import switch_vpn
+from vpn import VpnError, switch_vpn
 from zzikko import Zzikko, ZzikkoError
 
 # 아이디 사이에 쉬는 시간. 같은 IP 에서 쉼 없이 셋을 연달아 로그인하지 않는다
@@ -397,7 +397,16 @@ def run_profile(
         say("  !! 아이디가 여러 개 붙어 있습니다. 어드민에서 하나만 남겨주세요")
 
     # ── VPN 을 이 프로필 자리로 옮긴다 (자동이면 명령으로, 아니면 사람에게 부탁)
-    switch_vpn(profile, settings, log=say)
+    try:
+        switch_vpn(profile, settings, log=say, stopped=stopped)
+    except VpnError as error:
+        say(f"  !! {error}. 이 프로필은 건너뜁니다 (네이버에 로그인하지 않습니다)")
+        return
+    # IP 가 바뀌면 찍고와 맺어 둔 연결은 죽은 것이다. 버리고 새로 맺게 한다 (로그인은 남는다)
+    api.session.close()
+    if stopped():
+        say("  중지했습니다")
+        return
 
     seen = current_ip(profile, settings)
     if seen is None:
@@ -507,12 +516,15 @@ def _say_bona_mode() -> None:
         import bona
     except Exception:
         return
-    if bona.find_window() is None:
+    if not bona.is_running():
         return
     if bona.is_admin():
-        say(f"  보나IP: 자동 전환 켬 (줄 {len(bona.list_ips())}개)")
+        if bona.find_window() is None:
+            say("  보나IP: 자동 전환 켬 (작업할 때 로그인하고 끝나면 로그아웃합니다)")
+        else:
+            say(f"  보나IP: 자동 전환 켬 (줄 {len(bona.list_ips())}개)")
     else:
-        say("  보나IP: 자동 전환 끔 — 관리자 권한으로 띄우면 IP 도 알아서 바꿉니다")
+        say("  보나IP: 자동 전환 끔 — 관리자 권한으로 띄우면 로그인·IP 변경·로그아웃을 알아서 합니다")
         say("     (지금은 바꿀 때가 되면 알려드리고, 바뀌면 이어갑니다)")
 
 
@@ -522,9 +534,21 @@ def _bona_watching() -> bool:
     try:
         import bona
 
-        return bona.find_window() is not None
+        return bona.is_running()
     except Exception:
         return False
+
+
+def _leave_bona(settings: Settings) -> None:
+    """작업이 끝나면 보나IP 에서 나온다. 중간에 멈추거나 넘어져도 부른다."""
+    if settings.vpn_command:
+        return  # 다른 VPN 을 쓰는 중이다
+    try:
+        import bona
+
+        bona.logout(say)
+    except Exception as error:
+        say(f"  보나IP 로그아웃을 하지 못했습니다. {type(error).__name__}: {error}")
 
 
 def clean_only() -> int:
@@ -584,22 +608,26 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
         return 1
 
     tally = {OK: 0, FAILED: 0, NEED_HUMAN: 0}
-    for index, profile in enumerate(profiles):
-        if stopped():
-            say("중지했습니다")
-            break
-        run_profile(profile, settings, api, tally, shot, keep, test_write)
-        if index < len(profiles) - 1 and not settings.vpn_command and not _bona_watching():
-            nxt = profiles[index + 1]
-            # 다음 프로필이 **같은 IP** 면 VPN 을 그대로 둬도 된다 (목록이 IP 순으로 온다)
-            if nxt.expected_ip and nxt.expected_ip == profile.expected_ip:
-                say(f"  다음 [{nxt.name}] 도 같은 IP 입니다. VPN 그대로 이어갑니다")
-                continue
-            where = f" ({nxt.vpn_location})" if nxt.vpn_location else ""
-            say("")
-            answer = ask(f"다음은 [{nxt.name}]{where} 입니다. VPN 을 바꾸고 Enter (그만두려면 q): ")
-            if answer.strip().lower() == "q":
+    try:
+        for index, profile in enumerate(profiles):
+            if stopped():
+                say("중지했습니다")
                 break
+            run_profile(profile, settings, api, tally, shot, keep, test_write)
+            if index < len(profiles) - 1 and not settings.vpn_command and not _bona_watching():
+                nxt = profiles[index + 1]
+                # 다음 프로필이 **같은 IP** 면 VPN 을 그대로 둬도 된다 (목록이 IP 순으로 온다)
+                if nxt.expected_ip and nxt.expected_ip == profile.expected_ip:
+                    say(f"  다음 [{nxt.name}] 도 같은 IP 입니다. VPN 그대로 이어갑니다")
+                    continue
+                where = f" ({nxt.vpn_location})" if nxt.vpn_location else ""
+                say("")
+                answer = ask(f"다음은 [{nxt.name}]{where} 입니다. VPN 을 바꾸고 Enter (그만두려면 q): ")
+                if answer.strip().lower() == "q":
+                    break
+    finally:
+        # 크롬은 이미 다 닫혔다. 열린 채로 IP 를 풀면 네이버가 원래 IP 를 보게 된다
+        _leave_bona(settings)
 
     if _log_file:
         say(f"기록: {_log_file.name}")

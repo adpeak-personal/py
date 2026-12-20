@@ -21,16 +21,16 @@ import time
 from config import Profile, Settings
 
 
-def switch_vpn(profile: Profile, settings: Settings, log=print) -> bool:
+def switch_vpn(profile: Profile, settings: Settings, log=print, stopped=lambda: False) -> bool:
     """이 프로필 자리로 VPN 을 옮긴다. 자동 전환을 안 쓰면 False.
 
     순서가 셋이다.
       1. `vpn_command` 가 있으면 그걸 돌린다 (업체가 CLI 를 주는 경우)
-      2. 없으면 보나IP에서 프로필 IP로 전환한다 (일반 권한에서는 수동 전환 대기)
+      2. 없으면 보나IP에 로그인하고 프로필 IP로 전환한다 (일반 권한에서는 사람을 기다린다)
       3. 그것도 없으면 아무것도 안 한다 (부르는 쪽이 사람에게 묻는다)
     """
     if not settings.vpn_command:
-        return _switch_bona(profile, log)
+        return _switch_bona(profile, log, stopped)
     if not profile.vpn_location:
         print(f"  [{profile.name}] VPN 위치 이름이 비어 있어 자동 전환을 건너뜁니다")
         return False
@@ -53,17 +53,30 @@ def switch_vpn(profile: Profile, settings: Settings, log=print) -> bool:
     return True
 
 
-def _switch_bona(profile: Profile, log=print) -> bool:
-    """현재 공인 IP가 다르면 IP 변경 버튼과 같은 함수로 전환한다."""
-    if not profile.expected_ip:
-        return False  # 어느 IP 로 가야 할지 모르면 지켜볼 것도 없다
+class VpnError(RuntimeError):
+    """이 프로필을 지금 IP 로 돌리면 안 된다."""
+
+
+def _switch_bona(profile: Profile, log=print, stopped=lambda: False) -> bool:
+    """보나IP 에 로그인하고, 붙은 IP 가 이 프로필 것이 아니면 바꾼다."""
     try:
         import bona
     except Exception:
         return False
-    if bona.find_window() is None:
+    if not bona.is_running():
         return False
     target = profile.expected_ip
+    # 로그인 전에 이미 맞으면(사무실 회선을 그대로 쓰는 프로필) 로그인하지 않는다.
+    # 로그인하면 고정 IP 가 붙어 오히려 어긋난다
+    if target and bona.public_ip() == target:
+        log(f"  이미 {target} 입니다")
+        return True
+    if not bona.ensure_login(log, stopped):
+        # ⚠️ 여기서 그냥 지나가면 IP 가 빈 프로필에 **이 PC 의 원래 IP** 가 적히고
+        # 그 IP 로 네이버에 로그인한다
+        raise VpnError("보나IP 에 로그인하지 못했습니다")
+    if not target:
+        return True  # 로그인해서 붙은 IP 를 이 프로필 것으로 적게 된다
     if bona.public_ip() == target:
         log(f"  이미 {target} 입니다")
         return True

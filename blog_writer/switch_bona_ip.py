@@ -65,7 +65,12 @@ def switch_ip(window, target):
 def switch_assigned_ip(target):
     from pywinauto import Desktop
 
-    window = Desktop(backend="win32").window(title_re=r"^보나IP(?:\s*-.*)?$")
+    import bona
+
+    hwnd = bona.find_window()
+    if hwnd is None:
+        raise RuntimeError("보나IP 에 로그인돼 있지 않습니다.")
+    window = Desktop(backend="win32").window(handle=hwnd)
     window.wait("ready", timeout=5)
     if window.is_minimized():
         window.restore()

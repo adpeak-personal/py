@@ -212,8 +212,7 @@ class App:
                     self.log("자동 IP 변경은 작업기를 관리자 권한으로 실행해 주세요")
                     return
 
-                if bona.find_window() is None:
-                    self.log("보나IP 창을 찾지 못했습니다. 프로그램을 켜 주세요")
+                if not bona.ensure_login(self.log):
                     return
                 self.log(f"[{only}] 의 IP 는 {want} 입니다")
                 self.log(switch_assigned_ip(want))
