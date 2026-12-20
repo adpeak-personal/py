@@ -73,6 +73,8 @@ def collect(sgg_cd: str, deal_ymd: str, property_type: str = "APT") -> int:
             property_type, lawd_cd=sgg_cd, deal_ymd=deal_ymd, page_no=page, num_of_rows=1000,
         )
         if not result.items:
+            if (page - 1) * 1000 < result.totalCount:
+                raise RuntimeError(f"{result.totalCount}건 중 {page}쪽이 비어서 옴 — 덜 받음")
             break
 
         saved_total += db.save_apt_trades(result.items, property_type)

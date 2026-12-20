@@ -1,0 +1,17 @@
+[Unit]
+Description=당근광고 구글 시트 → CRM
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dgn
+WorkingDirectory=/opt/dgn
+Environment=TZ=Asia/Seoul PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/dgn/dgn_sync.py
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/dgn

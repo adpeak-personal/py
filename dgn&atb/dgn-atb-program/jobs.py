@@ -85,6 +85,7 @@ class Job:
     last_end: datetime | None = None
     last_code: int | None = None
     queued: bool = field(default=False)
+    blocked: bool = False             # 돌 시간인데 DB 터널이 안 붙어 못 도는 중 (화면에 실패로 띄운다)
 
     @property
     def schedule_text(self) -> str:
@@ -298,6 +299,7 @@ class Scheduler:
         self._tunnel_retry_at = 0.0
         self._retry_at: dict[str, datetime] = {}
         self._tries: dict[str, tuple[date, int]] = {}
+        self._fail_recorded_at: dict[str, datetime] = {}
 
     # ─── 상태 파일: 일일 작업이 오늘 이미 돌았는지 ─────────────────────────
     def _load_state(self) -> dict:
@@ -329,8 +331,10 @@ class Scheduler:
                 continue
             if job.queued or self._due(job, now):
                 # atb 는 DB 터널이 붙어야 시작한다. 안 붙으면 시작 기록 없이 넘겨서 다음 tick 에 다시 본다
-                if job.group == "atb" and "atb" not in self._busy_groups and not self._db_ready():
-                    continue
+                if job.group == "atb" and "atb" not in self._busy_groups:
+                    job.blocked = not self._db_ready()
+                    if job.blocked:
+                        continue
                 self._try_start(job)
 
     def _db_ready(self) -> bool:
@@ -367,6 +371,7 @@ class Scheduler:
             self._busy_groups.add(job.group)
             job.running = True
             job.queued = False
+            job.blocked = False
             job.last_start = datetime.now()
             if job.daily_at:
                 # 시작 시점에 기록 — 도는 중에 실행기가 꺼져도 다시 켤 때 중복으로 돌지 않게.
@@ -420,13 +425,25 @@ class Scheduler:
                     self._after_daily(job, code)
             self.on_event(f"{job.label} 종료 (코드 {code})")
             # 공용 DB 에 결과 한 줄 — 일일 작업은 늘, 당근(5분마다)은 실패만
-            if job.daily_at or code not in DONE_CODES:
+            # 당근이 계속 실패하면 5분마다 쌓이지 않게 1시간에 한 줄만 남긴다
+            if job.daily_at or self._worth_recording(job, code):
                 self._record(job, started, code, timed_out, attempt, log_path, start_marker)
             if not self._stop.is_set():
                 try:
                     self.tick()   # 대기 중인 같은 그룹 작업을 다음 주기까지 기다리지 않고 바로 시작
                 except Exception as e:
                     self.on_event(f"스케줄러 오류: {e}")
+
+    def _worth_recording(self, job: Job, code: int) -> bool:
+        if code in DONE_CODES:
+            self._fail_recorded_at.pop(job.key, None)   # 나았다 — 다음 실패는 바로 남긴다
+            return False
+        now = datetime.now()
+        last = self._fail_recorded_at.get(job.key)
+        if last and now - last < timedelta(hours=1):
+            return False
+        self._fail_recorded_at[job.key] = now
+        return True
 
     def _record(self, job: Job, started: datetime, code: int, timed_out: bool, attempt: int, log_path: Path, start_marker: str):
         import socket

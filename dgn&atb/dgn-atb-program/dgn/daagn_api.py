@@ -4,6 +4,7 @@ import time
 import gspread
 import requests
 from datetime import datetime, timezone, timedelta
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request, AuthorizedSession
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -27,9 +28,11 @@ else:
 # 여러 계정 지원: 계정마다 OAuth 클라이언트 시크릿과 토큰 파일을 짝으로 둠
 # (토큰이 곧 "로그인된 계정"이므로 계정마다 토큰 파일을 반드시 분리)
 ACCOUNTS = [
-    {"name": "top",  "secrets": "daggn-top.json",  "token": "token-top.json",  "route": "https://api.adpeak.kr/zapier/dgn/topby"},
-    {"name": "rich", "secrets": "daggn-rich.json", "token": "token-rich.json", "route": "https://api.richby.co.kr/zapier/dgn/richby"},
-    # 위드는 peak-crm 으로 넘어갔다 (2026-11). 시트 전체를 보내면 peak-crm 이 새 행만 받는다
+    # 세 회사 모두 peak-crm(바바웍스)으로 넘어갔다 (위드 2026-11, 탑·리치 2026-12-09).
+    # 시트 전체를 보내면 peak-crm 이 새 행만 받는다. 회사는 주소(도메인)로 가린다.
+    # 예전 탑·리치 입구: https://api.adpeak.kr/zapier/dgn/topby · https://api.richby.co.kr/zapier/dgn/richby
+    {"name": "top",  "secrets": "daggn-top.json",  "token": "token-top.json",  "route": "https://adpeak.kr/api/leads/danggeun/sheet"},
+    {"name": "rich", "secrets": "daggn-rich.json", "token": "token-rich.json", "route": "https://richby.co.kr/api/leads/danggeun/sheet"},
     {"name": "with", "secrets": "daggn-with.json", "token": "token-with.json", "route": "https://withby.kr/api/leads/danggeun/sheet"},
 ]
 
@@ -45,19 +48,22 @@ def _parse_drive_time(s):
         return None
     return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(KST)
 
-def load_checkpoint_time():
-    """last_check_time.txt의 dgnmail 시각을 KST datetime으로 반환. 실패 시 None."""
+def load_checkpoint_time(name):
+    """계정별 기준 시각을 KST datetime으로 반환. 실패 시 None.
+
+    예전엔 세 계정이 'dgnmail' 하나를 같이 썼다 — 계정별 값이 아직 없으면 그걸 이어받는다.
+    """
     try:
-        raw = read_last_check_time("dgnmail")  # "07.15 13:32" 또는 "오전 11:00" 등
+        raw = read_last_check_time(f"dgnmail_{name}", default=read_last_check_time("dgnmail"))
         # parse_mail_date는 로컬(KST) 기준 naive datetime을 돌려주므로 KST 표시만 부여
         return parse_mail_date(raw).replace(tzinfo=KST)
     except Exception as e:
         print(f"체크포인트(last_check_time.txt) 로드 실패, 시간 필터 없이 진행: {e}")
         return None
 
-def save_checkpoint_now():
-    """last_check_time.txt의 dgnmail 값을 현재 시각('MM.DD HH:MM')으로 갱신."""
-    write_last_check_time(key="dgnmail")  # time_str=None → 현재 시각 자동 기록
+def save_checkpoint(name, when):
+    """계정별 기준 시각을 'MM.DD HH:MM' 으로 남긴다."""
+    write_last_check_time(when.strftime("%m.%d %H:%M"), key=f"dgnmail_{name}")
 
 def get_credentials(account):
     """계정별 토큰/시크릿으로 인증 자격증명을 반환. 최초 1회는 브라우저 로그인."""
@@ -117,19 +123,27 @@ def list_recent_spreadsheets(creds, limit=20):
         raise RuntimeError(f"Drive API 오류 {resp.status_code}: {resp.text}")
     return resp.json().get("files", [])
 
-def monitor_spreadsheets():
-    """등록된 모든 계정을 순회하며 스프레드시트를 확인."""
-    total_found = 0
+def monitor_spreadsheets() -> bool:
+    """등록된 모든 계정을 순회하며 스프레드시트를 확인. 하나라도 실패하면 False."""
+    failed = []
     for account in ACCOUNTS:
         print(f"\n########## [{account['name']}] 계정 확인 ##########")
-        total_found += monitor_account(account)
+        if not monitor_account(account):
+            failed.append(account["name"])
 
-    # 기준 시간 이후로 검색된 스프레드시트가 하나라도 있으면 dgnmail 시각을 현재로 갱신
-    if total_found > 0:
-        save_checkpoint_now()
+    if failed:
+        print(f"\n✗ 실패한 계정: {', '.join(failed)}")
+    return not failed
 
-def monitor_account(account):
-    """해당 계정의 스프레드시트를 확인/전송하고, 처리한 시트 개수를 반환."""
+def monitor_account(account) -> bool:
+    """해당 계정의 스프레드시트를 확인/전송. 조회·전송이 모두 됐으면 True.
+
+    기준 시각은 계정마다 따로 두고, 전부 보냈을 때만 넘긴다. 하나라도 못 보냈으면 그대로 둬서
+    다음 실행(5분 뒤)에 다시 보낸다 — CRM 이 이미 받은 행은 건너뛰므로 또 보내도 중복되지 않는다.
+    """
+    name = account["name"]
+    # 확인을 시작한 시각 — 도는 사이에 열린 시트를 놓치지 않게 끝난 시각이 아니라 이걸 남긴다
+    started = datetime.now()
     try:
         creds = get_credentials(account)
         client = gspread.authorize(creds)
@@ -141,87 +155,101 @@ def monitor_account(account):
         # 제목에 [당근광고]가 포함된 시트만 대상으로 필터링
         files = [f for f in files if AD_KEYWORD in f.get("name", "")]
 
-        # last_check_time.txt의 dgnmail 시각 이후에 열어본 것까지만 대상으로 필터링
-        checkpoint = load_checkpoint_time()
+        # 기준 시각 이후에 열어본 것까지만 대상으로 필터링
+        checkpoint = load_checkpoint_time(name)
         if checkpoint:
-            print(f"기준 시각(dgnmail): {checkpoint.strftime('%Y-%m-%d %H:%M')} 이후만 검색")
+            print(f"기준 시각: {checkpoint.strftime('%Y-%m-%d %H:%M')} 이후만 검색")
             files = [
                 f for f in files
                 if (_parse_drive_time(f.get("viewedByMeTime")) or datetime.min.replace(tzinfo=KST)) >= checkpoint
             ]
-
-        if not files:
-            print("조회 가능한 스프레드시트가 없습니다.")
-            return 0
-
-        print(f"총 {len(files)}개 (내가 마지막으로 열어본 순)\n")
-
-        # 2. 각 시트에서 데이터를 읽어 해당 사이트로 전송
-        for f in files:
-            viewed = _parse_drive_time(f.get("viewedByMeTime"))
-            viewed_str = viewed.strftime("%Y-%m-%d %H:%M:%S") if viewed else "-"
-            print(f"■ {f['name']} (열어본 시각: {viewed_str}, ID: {f['id']})")
-
-            try:
-                # ID로 시트를 열고 첫 번째 워크시트 선택
-                worksheet = client.open_by_key(f['id']).get_worksheet(0)
-                # 데이터가 있는 행까지 전부 읽기 (뒤쪽 빈 행은 자동으로 제외됨)
-                rows = worksheet.get_all_values()
-
-                if not rows:
-                    raise ValueError("시트가 비어있음")
-
-                # 시트마다 컬럼 순서가 다를 수 있어(이름/연락처가 뒤로 밀린 시트도 있음)
-                # 헤더에서 필요한 3개 컬럼 위치를 찾아 그 순서대로 정렬해서 전송한다.
-                header = rows[0]
-                idx_date = header.index('응답 일시')
-                idx_name = header.index('이름')
-                idx_phone = header.index('연락처')
-
-                filtered_rows = [
-                    [row[idx_date], row[idx_name], row[idx_phone]] for row in rows
-                ]
-
-                print(f"  └ 데이터 {len(filtered_rows)}행:")
-                for i, row in enumerate(filtered_rows, start=1):
-                    print(f"     {i:>3}: {row}")
-
-                # 시트 제목에서 [당근광고]를 뺀 텍스트를 targetText로 사용
-                target_text = f['name'].replace(AD_KEYWORD, "").strip()
-                route = account["route"]
-                payload = {
-                    "targetText": target_text,
-                    "excelData": filtered_rows,
-                }
-                print(f"요청 URL: {route}")
-                try:
-                    # peak-crm 은 행마다 처리해서 큰 시트를 처음 보낼 땐 몇 초 넘게 걸린다
-                    res = requests.post(route, json=payload, timeout=30)
-                    print(f"요청 완료: {res.status_code} / {res.text}")
-                except Exception as req_err:
-                    print(f"요청 실패: {req_err}")
-            except Exception as e:
-                # 권한이 뷰어로만 되어있거나 시트가 비어있는 등의 예외 처리
-                print(f"  └ 데이터를 읽는 중 오류 발생: {e}")
-            print("-" * 50)
-
-        return len(files)
-
+    except RefreshError as e:
+        print(f"[{name}] 구글 로그인이 풀림: {e}")
+        print(f"  → dgn/{account['token']} 을 지우고 [지금 실행] 을 누르면 로그인 창이 뜹니다")
+        return False
     except Exception as e:
-        print(f"[{account['name']}] 에러 발생: {e}")
-        return 0
+        # 인터넷 끊김·구글 로그인 풀림 등 — 목록도 못 봤으니 실패다
+        print(f"[{name}] 에러 발생: {e}")
+        return False
 
-def run_once():
-    """한 번만 확인하고 끝낸다 (통합 실행기가 5분마다 부른다)."""
+    if not files:
+        print("조회 가능한 스프레드시트가 없습니다.")
+        return True
+
+    print(f"총 {len(files)}개 (내가 마지막으로 열어본 순)\n")
+
+    # 2. 각 시트에서 데이터를 읽어 해당 사이트로 전송
+    failed = 0
+    for f in files:
+        viewed = _parse_drive_time(f.get("viewedByMeTime"))
+        viewed_str = viewed.strftime("%Y-%m-%d %H:%M:%S") if viewed else "-"
+        print(f"■ {f['name']} (열어본 시각: {viewed_str}, ID: {f['id']})")
+        try:
+            send_sheet(client, account, f)
+        except Exception as e:
+            failed += 1
+            print(f"  └ 실패: {e}")
+        print("-" * 50)
+
+    if failed:
+        print(f"[{name}] {len(files)}개 중 {failed}개 실패 — 다음 실행에서 다시 보냅니다")
+        return False
+    save_checkpoint(name, started)
+    return True
+
+def send_sheet(client, account, f):
+    """시트 하나를 읽어 CRM 으로 보낸다. 못 보냈으면 예외 (부르는 쪽이 실패로 센다)."""
+    # ID로 시트를 열고 첫 번째 워크시트 선택
+    worksheet = client.open_by_key(f['id']).get_worksheet(0)
+    # 데이터가 있는 행까지 전부 읽기 (뒤쪽 빈 행은 자동으로 제외됨)
+    rows = worksheet.get_all_values()
+    if not any(any(cell.strip() for cell in row) for row in rows):
+        print("  └ 빈 시트 — 보낼 것 없음")
+        return
+
+    # 시트마다 컬럼 순서가 다를 수 있어(이름/연락처가 뒤로 밀린 시트도 있음)
+    # 헤더에서 필요한 3개 컬럼 위치를 찾아 그 순서대로 정렬해서 전송한다.
+    header = rows[0]
+    missing = [c for c in ('응답 일시', '이름', '연락처') if c not in header]
+    if missing:
+        raise ValueError(f"시트 첫 줄에 '{', '.join(missing)}' 칸이 없음")
+    cols = [header.index(c) for c in ('응답 일시', '이름', '연락처')]
+    filtered_rows = [[row[i] for i in cols] for row in rows]
+
+    # 고객 이름·전화는 로그에 남기지 않는다 — 건수와 마지막 응답 시각만
+    last = max((r[0] for r in filtered_rows[1:]), default="-")
+    print(f"  └ 데이터 {len(filtered_rows) - 1}행, 마지막 응답 {last}")
+
+    # 시트 제목에서 [당근광고]를 뺀 텍스트를 targetText로 사용
+    payload = {
+        "targetText": f['name'].replace(AD_KEYWORD, "").strip(),
+        "excelData": filtered_rows,
+    }
+    print(f"요청 URL: {account['route']}")
+    # peak-crm 은 행마다 처리해서 큰 시트를 처음 보낼 땐 몇 초 넘게 걸린다
+    res = requests.post(account["route"], json=payload, timeout=30)
+    print(f"요청 완료: {res.status_code} / {res.text[:500]}")
+    if res.status_code != 200:
+        raise RuntimeError(f"CRM 이 받지 않음 (HTTP {res.status_code})")
+    try:
+        result = res.json()
+    except ValueError:
+        result = None
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError("CRM 응답이 예상과 다름 — 주소를 확인하세요")
+    if result.get("failed"):
+        raise RuntimeError(f"CRM 이 {result['failed']}행을 저장하지 못함")
+
+def run_once() -> int:
+    """한 번만 확인하고 끝낸다 (통합 실행기가 5분마다 부른다). 0 = 성공, 1 = 실패."""
     print(f"=== 데이터 확인 시작 ({time.strftime('%Y-%m-%d %H:%M:%S')}) ===")
-    monitor_spreadsheets()
+    return 0 if monitor_spreadsheets() else 1
 
 # --- 주기적 모니터링 실행 영역 ---
 if __name__ == "__main__":
     # --once: 한 번만 확인하고 종료
     if "--once" in sys.argv:
-        run_once()
-        sys.exit(0)
+        sys.exit(run_once())
 
     INTERVAL_MINUTES = 5  # 몇 분 단위로 실행할지 설정 (예: 5분)
 

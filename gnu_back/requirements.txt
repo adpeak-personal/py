@@ -1,0 +1,8 @@
+beautifulsoup4
+clipboard
+pyautogui
+pygetwindow
+pyperclip
+pywinauto
+requests
+selenium

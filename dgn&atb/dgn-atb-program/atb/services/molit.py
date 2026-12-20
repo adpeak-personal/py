@@ -71,6 +71,10 @@ def fetch_items(
         msg = root.findtext(".//header/resultMsg") or "unknown error"
         raise MolitApiError(f"API 오류: [{code}] {msg}")
 
+    # 본문이 통째로 없는 응답을 '0건' 으로 읽으면 안 된다
+    if root.find(".//body") is None:
+        raise MolitApiError(f"API 응답에 본문이 없음: {res.text[:200]}")
+
     def to_int(tag: str, default: int) -> int:
         txt = root.findtext(f".//body/{tag}")
         try:

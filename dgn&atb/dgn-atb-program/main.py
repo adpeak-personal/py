@@ -102,6 +102,9 @@ class App:
             cells = self.rows[key]
             if job.running:
                 status, color = "실행 중…", "#3d7cf0"
+            elif job.blocked:
+                # 예전엔 지난번 '성공' 이 그대로 남아 며칠 멈춰 있어도 몰랐다
+                status, color = "실패 (연결)", "#d0342c"
             elif job.queued:
                 status, color = "대기", "#b07d00"
             elif job.last_code is None:

@@ -27,8 +27,7 @@ def run(argv: list[str]) -> int:
             sys.path.insert(0, str(DGN_DIR))
             os.chdir(DGN_DIR)
             import daagn_api
-            daagn_api.run_once()
-            return 0
+            return daagn_api.run_once()
 
         sys.path.insert(0, str(ATB_DIR))
         os.chdir(ATB_DIR)

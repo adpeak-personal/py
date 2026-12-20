@@ -107,7 +107,9 @@ def collect(property_type: str, sgg_cd: str, deal_ymd: str) -> int:
 
     print(f"  ! {sgg_cd} {deal_ymd}: {len(items)}/{total} 건만 받아 통째 교체를 건너뜀 "
           f"(지우지 않고 채우기만 함)")
-    return db.save_rents(items, property_type)
+    saved = db.save_rents(items, property_type)
+    # 받은 만큼은 채웠지만 덜 받았으니 실패로 센다 (다시 돌면 채워진다)
+    raise rent_api.RentApiError(f"{total}건 중 {len(items)}건만 받음 (저장 {saved}건)")
 
 
 def main(argv: list[str]) -> int:

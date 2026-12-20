@@ -108,7 +108,9 @@ def main(argv: list[str]) -> int:
     if failed:
         print("  오류 건은 다음 실행에서 자동 재시도된다.")
     # 2 = 일일 한도. 통합 실행기가 "오늘은 끝" 으로 보고 재시도하지 않는다.
-    return 2 if quota else 0
+    if quota:
+        return 2
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

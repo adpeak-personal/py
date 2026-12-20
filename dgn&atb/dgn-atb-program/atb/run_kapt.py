@@ -26,7 +26,8 @@ import sys
 from services import db, kapt_api, kapt_sync, apt_match_run
 
 
-def _sync(sgg: str, max_age_days: int = 30, with_detail: bool = True):
+def _sync(sgg: str, max_age_days: int = 30, with_detail: bool = True) -> int:
+    """시군구 하나 동기화. 못 받은 단지 수를 돌려준다."""
     def prog(done, total, name):
         end = "\n" if done == total else "\r"
         print(f"  [동기화] {done}/{total}  {name[:24]:24}", end=end, flush=True)
@@ -35,6 +36,7 @@ def _sync(sgg: str, max_age_days: int = 30, with_detail: bool = True):
                                 max_age_days=max_age_days, on_progress=prog)
     print(f"  → 단지 {st['total']} / 신규·갱신 {st['saved']} / 건너뜀(최신) "
           f"{st.get('skipped', 0)} / 실패 {st['errors']}")
+    return st["errors"]
 
 
 def _match(sgg: str):
@@ -74,10 +76,11 @@ def main(argv: list[str]):
             print(f"■ {sgg} 매칭 초기화: {n}건")
 
     failed_sgg: list[str] = []
+    failed_apts = 0
     for sgg in args:
         if "--match-only" not in flags:
             try:
-                _sync(sgg, max_age_days=max_age, with_detail=with_detail)
+                failed_apts += _sync(sgg, max_age_days=max_age, with_detail=with_detail)
             except kapt_api.KaptQuotaExceeded as e:
                 # 여기까지 받은 단지는 이미 저장됐다. 남은 시군구는 내일 이어서.
                 print()
@@ -98,7 +101,10 @@ def main(argv: list[str]):
 
     if failed_sgg:
         print(f"■ 동기화 실패 시군구 {len(failed_sgg)}개: {' '.join(failed_sgg)}")
-        print("  같은 명령을 다시 실행하면 이 시군구들만 다시 받는다.")
+    if failed_apts:
+        print(f"■ 못 받은 단지 {failed_apts}개")
+    if failed_sgg or failed_apts:
+        print("  같은 명령을 다시 실행하면 못 받은 것만 다시 받는다.")
         return 3
     print("■ 전체 완료")
     return 0

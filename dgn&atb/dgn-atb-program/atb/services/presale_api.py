@@ -89,6 +89,8 @@ def fetch_all(op: str, per_page: int = 500, max_pages: int | None = None,
         total = int(body.get("totalCount") or 0)
         if on_page:
             on_page(op, len(out), total)
+        if not rows and len(out) < total:
+            raise PresaleApiError(f"{op}: {total}건 중 {len(out)}건만 받음 ({page}쪽이 비어서 옴)")
         if not rows or len(out) >= total:
             break
         if max_pages and page >= max_pages:
