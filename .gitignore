@@ -24,3 +24,6 @@ _archive_*.zip
 # 개인키 (ssh-keygen 저장 경로를 잘못 입력해 생긴 파일)
 Zp.8a(BD{eSmEiiw
 Zp.8a(BD{eSmEiiw.pub
+
+# gnu_backlink_auto 가 작업 PC 를 구분하려고 읽는 값 (새 gnu_back 은 GNU_BACK_PC_ID 환경변수)
+yong-prev/gnu_backlink_auto/id.txt
