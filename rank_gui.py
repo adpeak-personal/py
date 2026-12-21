@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 from blog_writer.config import Settings
 from blog_writer.zzikko import Zzikko
-from rank_runner import pause_at_search_entry, watch_queue
+from rank_runner import open_standby, pause_at_search_entry, watch_queue
 
 
 class RankWindow:
@@ -65,10 +65,7 @@ class RankWindow:
                 if self.stop_event.is_set():
                     return
                 with playwright.chromium.launch(channel="chrome", headless=False) as browser:
-                    standby = browser.new_page()
-                    standby.set_content(
-                        '<title>네이버 순위 검사</title><p>서버에서 새 검사 작업을 기다리는 중입니다.</p>'
-                    )
+                    open_standby(browser)
                     self.messages.put("서버 연결 완료. 검사 작업을 기다리는 중입니다.")
                     watch_queue(
                         browser, settings.api_base, client.session, "Galaxy S24", client.login,

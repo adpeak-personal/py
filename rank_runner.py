@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from contextlib import ExitStack
 from threading import Event
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
@@ -44,7 +45,23 @@ def pause_at_search_entry(device):
     pg.alert("잠깐 대기!", title=f"네이버 순위 검사 · {device}")
 
 
-def search_device(browser, keyword, target, device, profile, on_entry=None):
+def open_standby(browser):
+    page = browser.new_page()
+    page.set_content('<title>네이버 순위 검사</title><p>서버에서 새 검사 작업을 기다리는 중입니다.</p>')
+    return page
+
+
+def start_queue(browser, *, headless, pause):
+    if not headless:
+        open_standby(browser).bring_to_front()
+    if pause:
+        import pyautogui as pg
+
+        pg.alert("잠깐 대기!", title="네이버 순위 검사 · 작업 시작")
+    print("서버 연결 완료. 검사 작업을 기다리는 중입니다.", flush=True)
+
+
+def search_device(browser, keyword, target, device, profile, on_entry=None, pages=None):
     options = {"locale": "ko-KR"}
     host = "search.naver.com"
     if device == "모바일":
@@ -60,15 +77,24 @@ def search_device(browser, keyword, target, device, profile, on_entry=None):
     if device == "모바일":
         report["mobileProfile"] = profile["name"]
     try:
-        with browser.new_context(**options) as context:
-            page = context.new_page()
+        with ExitStack() as cleanup:
+            page = pages.get(device) if pages is not None else None
+            if page is None or page.is_closed():
+                if page is not None:
+                    page.context.close()
+                context = browser.new_context(**options)
+                if pages is None:
+                    cleanup.enter_context(context)
+                page = context.new_page()
+                if pages is not None:
+                    pages[device] = page
+            page.bring_to_front()
             page.set_default_timeout(8000)
             url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
             response = page.goto(url, wait_until="load", timeout=20000)
             if not response or response.status >= 400:
                 raise RuntimeError("네이버 검색 페이지를 열지 못했습니다.")
             if on_entry:
-                page.bring_to_front()
                 on_entry(device)
             for number in range(1, MAX_PAGES + 1):
                 visible = page.locator(RESULT_LINKS).filter(visible=True)
@@ -112,12 +138,12 @@ def search_device(browser, keyword, target, device, profile, on_entry=None):
     return report
 
 
-def search(browser, keyword, url, profile, on_entry=None):
+def search(browser, keyword, url, profile, on_entry=None, pages=None):
     target = document_key(url if "://" in url else "https://" + url)
     return {
         "error": "",
         "rows": [
-            search_device(browser, keyword, target, device, profile, on_entry)
+            search_device(browser, keyword, target, device, profile, on_entry, pages)
             for device in ("PC", "모바일")
         ],
     }
@@ -136,17 +162,20 @@ def api(session, base, path, payload, login=None):
 
 def watch_queue(browser, base, session, device, login=None, *, once=False, stop=None, say=print, on_entry=None):
     stop = stop if stop is not None else Event()
+    pages = {}
     while not stop.is_set():
         job = api(session, base, "/runner/claim", {"deviceName": device}, login)["item"]
         if job:
             say(f"검사 중 #{job['id']} · {job['keyword']}")
-            report = search(browser, job["keyword"], job["url"], job["mobileProfile"], on_entry)
+            report = search(browser, job["keyword"], job["url"], job["mobileProfile"], on_entry, pages)
             api(session, base, f"/runner/{job['id']}/result", {
                 "token": job["token"],
                 "report": report,
             }, login)
             say(f"검사 저장 완료 #{job['id']}")
         if once or stop.wait(10):
+            if once and not job:
+                say("현재 대기 중인 검사 작업이 없습니다.")
             return
 
 
@@ -158,7 +187,7 @@ def main():
     parser.add_argument("--server", default=os.getenv("ZZIKKO_RANK_SERVER"))
     parser.add_argument("--once", action="store_true", help="대기열에서 최대 한 건만 처리")
     parser.add_argument("--headless", action="store_true", help="브라우저 창 없이 실행")
-    parser.add_argument("--pause", action="store_true", help="PC와 모바일 첫 화면에서 확인을 기다림")
+    parser.add_argument("--pause", action="store_true", help="대기열 시작과 PC·모바일 첫 화면에서 확인을 기다림")
     parser.add_argument("--channel", default="chrome", help="chrome, msedge 또는 chromium")
     args = parser.parse_args()
     if args.pause and args.headless:
@@ -205,6 +234,7 @@ def main():
                 }
                 print(json.dumps(search(browser, args.keyword, args.url, profile, on_entry), ensure_ascii=False))
                 return
+            start_queue(browser, headless=args.headless, pause=args.pause)
             watch_queue(
                 browser, args.server, session, args.device, login,
                 once=args.once, say=lambda line: print(line, flush=True), on_entry=on_entry,
