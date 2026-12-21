@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import random
 import re
 import sys
 from contextlib import ExitStack
@@ -16,7 +17,7 @@ from playwright.sync_api import Error as BrowserError, sync_playwright
 from blog_writer.config import Settings
 from blog_writer.zzikko import Zzikko, ZzikkoError
 
-MAX_PAGES = 10
+MAX_PAGES = 9
 RESULT_LINKS = (
     'a[data-heatmap-target=".link"]:not(:has(.sds-comps-text-type-body1)), '
     'a.link_tit, a.title_link, a.total_tit, a[data-nlog-area$=".tit"]'
@@ -78,22 +79,25 @@ def search_device(browser, keyword, target, device, profile, on_entry=None, page
         report["mobileProfile"] = profile["name"]
     try:
         with ExitStack() as cleanup:
-            page = pages.get(device) if pages is not None else None
-            if page is None or page.is_closed():
-                if page is not None:
-                    page.context.close()
+            profile_key = tuple(profile[k] for k in ("name", "userAgent", "width", "height", "scale")) if device == "모바일" else ()
+            cached_key, old_page = pages.get(device, (None, None)) if pages is not None else (None, None)
+            page = old_page
+            if page is None or page.is_closed() or cached_key != profile_key:
                 context = browser.new_context(**options)
                 if pages is None:
                     cleanup.enter_context(context)
                 page = context.new_page()
                 if pages is not None:
-                    pages[device] = page
+                    pages[device] = (profile_key, page)
             page.bring_to_front()
+            if old_page is not None and old_page is not page:
+                old_page.context.close()
             page.set_default_timeout(8000)
             url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
             response = page.goto(url, wait_until="load", timeout=20000)
             if not response or response.status >= 400:
                 raise RuntimeError("네이버 검색 페이지를 열지 못했습니다.")
+            page.wait_for_timeout(random.uniform(2000, 4000))
             if on_entry:
                 on_entry(device)
             for number in range(1, MAX_PAGES + 1):
@@ -163,11 +167,17 @@ def api(session, base, path, payload, login=None):
 def watch_queue(browser, base, session, device, login=None, *, once=False, stop=None, say=print, on_entry=None):
     stop = stop if stop is not None else Event()
     pages = {}
+    previous_mobile = None
     while not stop.is_set():
-        job = api(session, base, "/runner/claim", {"deviceName": device}, login)["item"]
+        claim = {"deviceName": device} if device else {"rotateMobile": True}
+        if not device and previous_mobile:
+            claim["previousMobileProfile"] = previous_mobile
+        job = api(session, base, "/runner/claim", claim, login)["item"]
         if job:
             say(f"검사 중 #{job['id']} · {job['keyword']}")
-            report = search(browser, job["keyword"], job["url"], job["mobileProfile"], on_entry, pages)
+            profile = job["mobileProfile"]
+            previous_mobile = profile["name"]
+            report = search(browser, job["keyword"], job["url"], profile, on_entry, pages)
             api(session, base, f"/runner/{job['id']}/result", {
                 "token": job["token"],
                 "report": report,
@@ -183,7 +193,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keyword")
     parser.add_argument("--url")
-    parser.add_argument("--device", default="Galaxy S24", help="검색에 쓸 모바일 기기")
+    parser.add_argument("--device", help="모바일 기기 고정 (기본: 대기열에서는 순환, 단건에서는 Galaxy S24)")
     parser.add_argument("--server", default=os.getenv("ZZIKKO_RANK_SERVER"))
     parser.add_argument("--once", action="store_true", help="대기열에서 최대 한 건만 처리")
     parser.add_argument("--headless", action="store_true", help="브라우저 창 없이 실행")
@@ -223,11 +233,12 @@ def main():
     with sync_playwright() as playwright:
         with playwright.chromium.launch(channel=args.channel, headless=args.headless) as browser:
             if args.keyword:
-                device = playwright.devices.get(args.device)
+                device_name = args.device or "Galaxy S24"
+                device = playwright.devices.get(device_name)
                 if not device or not device["is_mobile"]:
                     parser.error("Playwright 모바일 기기 이름을 지정하세요.")
                 profile = {
-                    "name": args.device,
+                    "name": device_name,
                     "userAgent": device["user_agent"],
                     **device["viewport"],
                     "scale": device["device_scale_factor"],

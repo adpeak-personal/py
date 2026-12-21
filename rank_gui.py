@@ -35,7 +35,7 @@ class RankWindow:
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(controls, text="중지", state="disabled", command=self.stop)
         self.stop_button.pack(side="left", padx=(8, 0))
-        self.pause_each_device = tk.BooleanVar(value=True)
+        self.pause_each_device = tk.BooleanVar(value=False)
         ttk.Checkbutton(controls, text="PC·모바일 진입 시 확인", variable=self.pause_each_device).pack(side="left", padx=(8, 0))
         self.status = tk.StringVar(value="중지됨")
         ttk.Label(controls, textvariable=self.status).pack(side="right")
@@ -68,7 +68,7 @@ class RankWindow:
                     open_standby(browser)
                     self.messages.put("서버 연결 완료. 검사 작업을 기다리는 중입니다.")
                     watch_queue(
-                        browser, settings.api_base, client.session, "Galaxy S24", client.login,
+                        browser, settings.api_base, client.session, None, client.login,
                         stop=self.stop_event, say=self.messages.put, on_entry=on_entry,
                     )
         except Exception as error:
