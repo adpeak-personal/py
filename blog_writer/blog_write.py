@@ -752,7 +752,8 @@ def write_post(
     """제목과 본문(글·사진 섞어서)을 적는다.
 
     ⚠️ **완료(발행)는 누르지 않는다.** 적은 상태로 둔다 — 사람이 보고 결정할 일이다.
-    `blocks` 는 `[("text", "글"), ("image", "01"), ...]`, `images` 는 이름 → 파일 경로.
+    `blocks` 는 `[("text", "글"), ("blank", ""), ("image", "01"), ...]`, `images` 는 이름 → 파일 경로.
+    `blank` 는 **빈 줄 하나**다 — 앞 블록이 이미 엔터를 쳤으므로 여기서 한 번 더 치면 한 줄 뜬다.
     """
     human.focus_window(page)
     _dismiss(page, frame, log, wait=3)  # 쓰기 직전에 한 번 더 — 덮고 있으면 다 막힌다
@@ -776,6 +777,8 @@ def write_post(
             if not _type(page, frame, value, "본문", log):
                 return False
             _key(page, "Enter")  # 옛 프로그램도 한 줄 적고 엔터를 쳤다
+        elif kind == "blank":
+            _key(page, "Enter")  # 앞 블록의 엔터에 한 번 더 — 그래야 빈 줄이 생긴다
         elif kind == "image":
             path = images.get(value)
             if path is None:
