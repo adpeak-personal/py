@@ -5,11 +5,15 @@ import json
 import os
 import re
 import sys
-import time
+from threading import Event
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
-from urllib.request import Request, urlopen
+
+import requests
 
 from playwright.sync_api import Error as BrowserError, sync_playwright
+
+from blog_writer.config import Settings
+from blog_writer.zzikko import Zzikko, ZzikkoError
 
 MAX_PAGES = 10
 RESULT_LINKS = (
@@ -34,7 +38,13 @@ def document_key(url):
     return host, path, urlencode(sorted(query.items()), doseq=True)
 
 
-def search_device(browser, keyword, target, device, profile):
+def pause_at_search_entry(device):
+    import pyautogui as pg
+
+    pg.alert("잠깐 대기!", title=f"네이버 순위 검사 · {device}")
+
+
+def search_device(browser, keyword, target, device, profile, on_entry=None):
     options = {"locale": "ko-KR"}
     host = "search.naver.com"
     if device == "모바일":
@@ -57,6 +67,9 @@ def search_device(browser, keyword, target, device, profile):
             response = page.goto(url, wait_until="load", timeout=20000)
             if not response or response.status >= 400:
                 raise RuntimeError("네이버 검색 페이지를 열지 못했습니다.")
+            if on_entry:
+                page.bring_to_front()
+                on_entry(device)
             for number in range(1, MAX_PAGES + 1):
                 visible = page.locator(RESULT_LINKS).filter(visible=True)
                 empty = page.get_by_text(re.compile(r"검색결과가 없습니다|검색 결과가 없습니다")).filter(visible=True)
@@ -99,23 +112,42 @@ def search_device(browser, keyword, target, device, profile):
     return report
 
 
-def search(browser, keyword, url, profile):
+def search(browser, keyword, url, profile, on_entry=None):
     target = document_key(url if "://" in url else "https://" + url)
     return {
         "error": "",
-        "rows": [search_device(browser, keyword, target, device, profile) for device in ("PC", "모바일")],
+        "rows": [
+            search_device(browser, keyword, target, device, profile, on_entry)
+            for device in ("PC", "모바일")
+        ],
     }
 
 
-def api(base, session, path, payload):
-    request = Request(
-        f"{base.rstrip('/')}/api/v1/admin/rank{path}",
-        json.dumps(payload).encode(),
-        {"Content-Type": "application/json", "Cookie": f"zzikko_session={session}"},
-        method="POST",
-    )
-    with urlopen(request, timeout=20) as response:
-        return json.load(response)
+def api(session, base, path, payload, login=None):
+    url = f"{base.rstrip('/')}/api/v1/admin/rank{path}"
+    response = session.post(url, json=payload, timeout=20, allow_redirects=False)
+    if response.status_code == 401 and login:
+        login()
+        response = session.post(url, json=payload, timeout=20, allow_redirects=False)
+    if response.status_code != 200:
+        raise ZzikkoError(f"순위 검사 서버 요청 실패 ({response.status_code})")
+    return response.json()
+
+
+def watch_queue(browser, base, session, device, login=None, *, once=False, stop=None, say=print, on_entry=None):
+    stop = stop if stop is not None else Event()
+    while not stop.is_set():
+        job = api(session, base, "/runner/claim", {"deviceName": device}, login)["item"]
+        if job:
+            say(f"검사 중 #{job['id']} · {job['keyword']}")
+            report = search(browser, job["keyword"], job["url"], job["mobileProfile"], on_entry)
+            api(session, base, f"/runner/{job['id']}/result", {
+                "token": job["token"],
+                "report": report,
+            }, login)
+            say(f"검사 저장 완료 #{job['id']}")
+        if once or stop.wait(10):
+            return
 
 
 def main():
@@ -125,18 +157,42 @@ def main():
     parser.add_argument("--device", default="Galaxy S24", help="검색에 쓸 모바일 기기")
     parser.add_argument("--server", default=os.getenv("ZZIKKO_RANK_SERVER"))
     parser.add_argument("--once", action="store_true", help="대기열에서 최대 한 건만 처리")
+    parser.add_argument("--headless", action="store_true", help="브라우저 창 없이 실행")
+    parser.add_argument("--pause", action="store_true", help="PC와 모바일 첫 화면에서 확인을 기다림")
     parser.add_argument("--channel", default="chrome", help="chrome, msedge 또는 chromium")
     args = parser.parse_args()
-    session = os.getenv("ZZIKKO_RANK_SESSION")
+    if args.pause and args.headless:
+        parser.error("--pause는 브라우저 창을 띄울 때만 사용할 수 있습니다.")
+    on_entry = pause_at_search_entry if args.pause else None
+    session_token = os.getenv("ZZIKKO_RANK_SESSION")
+    login = None
     if args.keyword or args.url:
         if not args.keyword or not args.url or args.server:
             parser.error("단건 검색에는 --keyword와 --url을 함께 지정하세요.")
-    elif not args.server or not session:
-        parser.error("대기열 실행에는 --server와 ZZIKKO_RANK_SESSION이 필요합니다.")
+    elif session_token:
+        if not args.server:
+            parser.error("ZZIKKO_RANK_SESSION을 사용하려면 --server를 지정하세요.")
+        session = requests.Session()
+        session.headers["Cookie"] = f"zzikko_session={session_token}"
+    else:
+        try:
+            settings = Settings.load()
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if args.server and args.server.rstrip("/") != settings.api_base:
+            parser.error("자동 로그인 서버는 blog_writer/settings.json의 api_base와 같아야 합니다.")
+        args.server = settings.api_base
+        client = Zzikko(settings)
+        session = client.session
+        login = client.login
+        try:
+            login()
+        except (requests.RequestException, ZzikkoError) as error:
+            parser.exit(1, f"{error}\n")
 
     sys.stdout.reconfigure(encoding="utf-8")
     with sync_playwright() as playwright:
-        with playwright.chromium.launch(channel=args.channel, headless=True) as browser:
+        with playwright.chromium.launch(channel=args.channel, headless=args.headless) as browser:
             if args.keyword:
                 device = playwright.devices.get(args.device)
                 if not device or not device["is_mobile"]:
@@ -147,20 +203,12 @@ def main():
                     **device["viewport"],
                     "scale": device["device_scale_factor"],
                 }
-                print(json.dumps(search(browser, args.keyword, args.url, profile), ensure_ascii=False))
+                print(json.dumps(search(browser, args.keyword, args.url, profile, on_entry), ensure_ascii=False))
                 return
-            while True:
-                job = api(args.server, session, "/runner/claim", {"deviceName": args.device})["item"]
-                if job:
-                    report = search(browser, job["keyword"], job["url"], job["mobileProfile"])
-                    api(args.server, session, f"/runner/{job['id']}/result", {
-                        "token": job["token"],
-                        "report": report,
-                    })
-                    print(f"검사 저장 완료 #{job['id']}", flush=True)
-                if args.once:
-                    return
-                time.sleep(10)
+            watch_queue(
+                browser, args.server, session, args.device, login,
+                once=args.once, say=lambda line: print(line, flush=True), on_entry=on_entry,
+            )
 
 
 if __name__ == "__main__":

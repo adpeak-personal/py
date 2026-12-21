@@ -36,6 +36,21 @@ copy settings.sample.json settings.json
 
 `settings.json` 과 `profiles/` 는 git 에 올라가지 않는다 (`.gitignore`).
 
+## 네이버 순위 검사 작업기
+
+순위 작업기도 이 폴더의 `settings.json`에서 `api_base`, `admin_email`, `admin_password`를 읽고 자동 로그인한다.
+Windows에서는 `start_rank.cmd`를 더블클릭해 열고 **시작**을 누른다. 로그인되면 Chrome 창이 열리고 검사 작업을 기다린다. **중지**를 누르면 진행 중인 검사를 마치고 대기열 확인을 멈춘다.
+한 작업에서 PC와 모바일 검색 화면을 처음 열 때 각각 **잠깐 대기!** 팝업이 뜬다. **OK**를 누르면 해당 기기의 순위 검사를 이어간다.
+자동 순환 동안 팝업 없이 검사하려면 시작하기 전에 **PC·모바일 진입 시 확인**을 해제한다.
+
+터미널에서 실행할 수도 있다.
+
+```powershell
+.\.venv\Scripts\python.exe ..\rank_runner.py
+```
+
+작업 중에는 Chrome 창이 보인다. `--pause`를 붙이면 GUI처럼 첫 화면마다 확인을 기다린다. `--headless`를 붙이면 창 없이 실행하고, `--once`를 붙이면 대기 중인 작업을 한 건만 처리한다. 다른 PC에는 저장소와 해당 PC의 `settings.json`을 준비하면 된다. `settings.json`에는 운영진 비밀번호가 평문으로 저장된다.
+
 ## 찍고 쪽 준비
 
 **프로필 하나에 아이디 하나**다. IP 는 여러 프로필이 나눠 쓴다.
