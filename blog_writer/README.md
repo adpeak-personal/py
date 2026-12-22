@@ -40,7 +40,7 @@ copy settings.sample.json settings.json
 
 ## 네이버 순위 검사 작업기
 
-상위 폴더의 [독립 실행 안내](../README-rank.md)를 참고하세요.
+[순위 작업기 실행 안내](../n_rank/README-rank.md)를 참고하세요.
 
 ## 찍고 쪽 준비
 
