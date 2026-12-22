@@ -3,8 +3,8 @@
     .venv\\Scripts\\python.exe  run.py     (터미널도 같이 보고 싶을 때)
     .venv\\Scripts\\pythonw.exe run.py     (검은 창 없이)
 
-창이 하나 뜨고, 거기서 버튼으로 다 한다 — 프로필 고르기, 로그인, 시험 글 쓰기,
-삭제 처리, IP 확인. 옵션을 외울 필요가 없다.
+창이 하나 뜬다. **시작**을 누르면 5분마다 찍고를 확인해, 작성 대기 원고가 있으면
+알아서 쓴다. 누를 것은 시작과 중지뿐이다.
 
 터미널에서 옵션을 직접 주고 싶으면 `run_login.py` 를 그대로 쓰면 된다
 (`run_login.py test-office1 --test-write`). 하는 일은 똑같다.

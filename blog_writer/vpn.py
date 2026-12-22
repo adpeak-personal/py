@@ -57,6 +57,29 @@ class VpnError(RuntimeError):
     """이 프로필을 지금 IP 로 돌리면 안 된다."""
 
 
+#: 보나IP 에서 나온 뒤 원래 회선으로 돌아올 때까지 기다리는 시간(초)
+LINE_WAIT = 30.0
+
+
+def _back_to_line(target: str, bona, log, stopped) -> bool:
+    """보나IP 에서 나와 **이 PC 의 원래 회선**으로 돌아간다."""
+    log(f"  {target} 은 보나IP 목록에 없습니다. 로그아웃하고 원래 회선으로 돌아갑니다")
+    if not bona.logout(log):
+        raise VpnError("보나IP 에서 로그아웃하지 못했습니다")
+    seen = None
+    deadline = time.monotonic() + LINE_WAIT
+    while not stopped():
+        # 나온 직후에는 연결이 잠깐 끊겨 못 재거나 옛 IP 가 보인다
+        seen = bona.public_ip() or seen
+        if seen == target:
+            log(f"  원래 회선으로 돌아왔습니다: {target}")
+            return True
+        if time.monotonic() >= deadline:
+            raise VpnError(f"원래 회선의 IP 는 {seen or '알 수 없음'} 이고 이 프로필은 {target} 입니다")
+        time.sleep(1.0)
+    return False
+
+
 def _switch_bona(profile: Profile, log=print, stopped=lambda: False) -> bool:
     """보나IP 에 로그인하고, 붙은 IP 가 이 프로필 것이 아니면 바꾼다."""
     try:
@@ -82,6 +105,12 @@ def _switch_bona(profile: Profile, log=print, stopped=lambda: False) -> bool:
         return True
     if not bona.is_admin():
         return bona.wait_until_ip(target, log)
+
+    # 앞 프로필 때문에 로그인돼 있는데 이번 것은 원래 회선을 쓰는 경우다.
+    # ⚠️ 목록을 **온전히 읽었을 때만** 없다고 본다. 덜 읽힌 것을 없다고 보면 멀쩡한 연결을 끊는다
+    addresses = [ip for ip, _ in bona.list_ips(log)]
+    if addresses and all(addresses) and target not in addresses:
+        return _back_to_line(target, bona, log, stopped)
 
     from switch_bona_ip import switch_assigned_ip
 

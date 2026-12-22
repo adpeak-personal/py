@@ -23,17 +23,6 @@ SETTINGS_FILE = BASE_DIR / "settings.json"
 # 크롬 프로필이 쌓이는 곳. 프로필 하나가 폴더 하나다
 PROFILE_ROOT = BASE_DIR / "profiles"
 
-# 프로필에 User-Agent 를 안 적었을 때 쓰는 값.
-#
-# ⚠️ **로그인하는 동안만 쓰는 폰 UA 다.** 브라우저는 크롬 본래의 PC 모습으로 켜고,
-# 로그인만 m.naver.com 에서 하면서 이 UA 로 바꿔 든다 (`browser.to_mobile`).
-# 끝나면 PC 로 되돌린다 — PC 의 UA 는 크롬이 알아서 보내므로 따로 적을 필요가 없다.
-# 계정마다 다르게 주고 싶으면 어드민의 User-Agent 칸에 적으면 이 값을 덮는다.
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-)
-
 
 @dataclass
 class Settings:
@@ -72,7 +61,6 @@ class Account:
 
     id: int
     login_id: str
-    password: str
     last_login_check_at: str | None = None
 
 
@@ -94,7 +82,6 @@ class Profile:
     proxy_port: int | None = None
     proxy_user: str = ""
     proxy_pass: str = ""
-    user_agent: str = ""
     # 이 프로필일 때 밖에서 보여야 할 IP. 비어 있으면 첫 작업 때 기록한다
     expected_ip: str = ""
     # VPN 에서 고를 자리 이름 (자동 전환에 쓴다)
@@ -102,6 +89,8 @@ class Profile:
     # 이 블로그가 쓰는 **양식 번호** (`skins.py`). 0 이면 1번으로 그린다.
     # ⚠️ 한 번 정해지면 바꾸지 않는다 — 블로그 생김새가 하루아침에 달라진다
     skin: int = 0
+    # 찍고에 적힌 로그인 상태. None 이면 서버가 아직 이 값을 모른다(옛 서버)
+    logged_in: bool | None = None
     accounts: list[Account] = field(default_factory=list)
 
     def dir_for(self, account: "Account") -> Path:
@@ -131,7 +120,3 @@ class Profile:
             proxy["username"] = self.proxy_user
             proxy["password"] = self.proxy_pass
         return proxy
-
-    @property
-    def agent(self) -> str:
-        return self.user_agent or DEFAULT_USER_AGENT

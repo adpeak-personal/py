@@ -1,13 +1,14 @@
-"""로그인까지 — IP 를 먼저 확인하고 돌린다.
+"""프로필마다 글쓰기 — IP 를 먼저 확인하고 돌린다.
 
 흐름:
   1. 찍고에서 프로필(기대 IP) 과 계정을 받는다
   2. 브라우저로 **지금 밖에서 보이는 IP** 를 잰다
   3. 그 IP 가 기대 IP 인 프로필을 찾는다 — 없으면 멈춘다
-  4. 그 프로필의 아이디를 차례로 로그인한다 (아이디마다 IP 를 다시 잰다)
+  4. 그 프로필의 아이디를 차례로 연다 (아이디마다 IP 를 다시 잰다)
+     로그인이 안 되어 있으면 **사람이 로그인할 때까지** 기다린다
   5. 다음 프로필 차례가 되면 VPN 을 바꾸라고 하고 기다린다
 
-⚠️ **IP 가 맞지 않으면 로그인하지 않는다.** 엉뚱한 IP 로 한 번 로그인하면 그 계정이
+⚠️ **IP 가 맞지 않으면 네이버를 열지 않는다.** 엉뚱한 IP 로 한 번 로그인하면 그 계정이
    그 IP 에 묶여 버린다. 틀린 채로 도는 것보다 멈추는 게 낫다.
 
     python run_login.py                # 프로필 전부 (하나씩, VPN 바꿔 가며)
@@ -40,17 +41,21 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 
 import human
-from blog_write import _open_link, go_write, write_post
-from browser import launch, measure_ip, save_shot, to_pc
+from blog_write import _open_link, go_write, is_published, publish, write_post
+from browser import keep_alive, launch, measure_ip, save_shot
 
 from config import BASE_DIR, PROFILE_ROOT, Account, Profile, Settings
 from testdata import BLOCKS, TITLE, test_images
-from naver_login import FAILED, NEED_HUMAN, OK, login, logged_in
+from naver_login import FAILED, NEED_HUMAN, OK, ensure_login, will_last
 from vpn import VpnError, switch_vpn
 from zzikko import Zzikko, ZzikkoError
 
 # 아이디 사이에 쉬는 시간. 같은 IP 에서 쉼 없이 셋을 연달아 로그인하지 않는다
 PAUSE_RANGE = (8, 20)
+
+# 글을 올린 뒤 둘러보는 뉴스 기사 수와, 하나에 머무는 시간(초)
+NEWS_COUNT = 3
+NEWS_SECONDS = 30
 
 # ── 바깥에서 갈아끼우는 고리 ──────────────────────────────
 # 터미널에서는 그대로 print/input 이고, GUI(`gui.py`)는 자기 것으로 바꿔 끼운다.
@@ -118,7 +123,7 @@ def nap(seconds: float) -> None:
 
 def current_ip(profile: Profile, settings: Settings) -> str | None:
     """지금 밖에서 보이는 IP. 프로필의 프록시 설정을 그대로 태워서 잰다."""
-    probe = Account(id=0, login_id="_ip", password="")
+    probe = Account(id=0, login_id="_ip")
     say("  IP 를 재는 중... (크롬을 잠깐 띄웁니다. 창은 안 보입니다)")
     try:
         with launch(profile, probe, headless=True) as context:
@@ -167,6 +172,67 @@ def _is_news_article(page) -> bool:
     )
 
 
+NEWS_LINKS = (
+    'a[href^="https://n.news.naver.com/mnews/article/"]:visible, '
+    'a[href^="https://n.news.naver.com/article/"]:visible'
+)
+
+
+def _article_id(url: str) -> str:
+    """기사를 가리키는 `언론사/기사번호`. 같은 기사가 주소 두 가지로 걸려 있어서 이걸로 견준다."""
+    return "/".join(urlsplit(url).path.rstrip("/").split("/")[-2:])
+
+
+def _read_article(page, seconds: float) -> None:
+    """기사를 조금씩 내려 가며 그 시간만큼 본다. 중지를 누르면 바로 멈춘다."""
+    end = time.monotonic() + seconds
+    while not stopped():
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        nap(min(left, random.uniform(1.2, 3.0)))
+        if not stopped() and time.monotonic() < end:
+            page.mouse.wheel(0, random.randint(180, 420))
+
+
+def _read_news(context, page) -> None:
+    """뉴스 첫 화면에서 **서로 다른** 기사를 하나씩 눌러 읽는다."""
+    tried: set[str] = set()
+    read = 0
+    # 하나쯤 안 열려도 다음 기사로 넘어간다
+    for _ in range(NEWS_COUNT + 2):
+        if read == NEWS_COUNT or stopped():
+            break
+        page.bring_to_front()
+        if urlsplit(page.url).hostname != "news.naver.com":
+            page.goto("https://news.naver.com/", wait_until="domcontentloaded", timeout=15000)
+        links = page.locator(NEWS_LINKS)
+        links.first.wait_for(state="visible", timeout=8000)
+        hrefs = links.evaluate_all("items => items.map(item => item.href)")
+        href = next((h for h in hrefs if _article_id(h) not in tried), None)
+        if href is None:
+            break
+        wanted = _article_id(href)
+        tried.add(wanted)
+
+        article = _open_link(
+            context, page, page.locator(f'a[href="{href}"]:visible').first, "뉴스 기사",
+            lambda p: _is_news_article(p) and _article_id(p.url) == wanted, say,
+        )
+        if article is None or not _is_news_article(article):
+            say("     기사가 열리지 않아 다음 기사로 넘어갑니다")
+            continue
+        read += 1
+        article.bring_to_front()
+        say(f"     뉴스 기사 {read}/{NEWS_COUNT} 를 {NEWS_SECONDS}초 동안 내려 가며 봅니다")
+        _read_article(article, NEWS_SECONDS)
+        if article is not page:
+            article.close()
+
+    if not read and not stopped():
+        raise RuntimeError("네이버 뉴스 기사 페이지를 확인하지 못했습니다")
+
+
 def _open_news_and_mail(context) -> None:
     if stopped():
         return
@@ -180,33 +246,22 @@ def _open_news_and_mail(context) -> None:
 
     say("     네이버 뉴스로 이동합니다")
     page.goto("https://news.naver.com/", wait_until="domcontentloaded", timeout=15000)
-    link = page.locator(
-        'a[href^="https://n.news.naver.com/mnews/article/"]:visible, '
-        'a[href^="https://n.news.naver.com/article/"]:visible'
-    ).first
-    link.wait_for(state="visible", timeout=8000)
-    if stopped():
-        return
-    article = _open_link(context, page, link, "뉴스 기사", _is_news_article, say)
-    if article is None or not _is_news_article(article):
-        raise RuntimeError("네이버 뉴스 기사 페이지를 확인하지 못했습니다")
-    article.bring_to_front()
-    say("     뉴스 기사를 90초 동안 열어 둡니다")
-    nap(90)
+    _read_news(context, page)
     if stopped():
         return
 
     say("     네이버 메일로 이동합니다")
-    article.goto("https://mail.naver.com/", wait_until="domcontentloaded", timeout=15000)
+    page.bring_to_front()
+    page.goto("https://mail.naver.com/", wait_until="domcontentloaded", timeout=15000)
     nap(2)
     say("     브라우저를 닫습니다")
 
 
-def finish_alert(message: str) -> None:
-    """다 끝났다고 **창 하나 띄우고 기다린다.**
+def popup(message: str, title: str = "블로그 작업기") -> None:
+    """**창 하나 띄우고** 확인을 누를 때까지 기다린다.
 
-    검은 창이 그냥 닫혀 버리면 결과를 볼 틈이 없다. 터미널에서는 `pyautogui.alert`,
-    화면(`gui.py`)에서는 그쪽 창이 뜬다.
+    터미널에서는 `pyautogui.alert`, 화면(`gui.py`)에서는 그쪽 창이 뜬다
+    (그쪽 창이어야 '중지' 로도 빠져나온다).
     """
     if stop_flag is not None:
         ask(message)
@@ -214,9 +269,14 @@ def finish_alert(message: str) -> None:
     try:
         import pyautogui
 
-        pyautogui.alert(text=message, title="블로그 작업기 — 끝")
+        pyautogui.alert(text=message, title=title)
     except Exception:
-        ask("확인을 마쳤으면 Enter: ")
+        ask(f"{message}\n확인을 마쳤으면 Enter: ")
+
+
+def finish_alert(message: str) -> None:
+    """다 끝났다고 알린다. 검은 창이 그냥 닫혀 버리면 결과를 볼 틈이 없다."""
+    popup(message, "블로그 작업기 — 끝")
 
 
 def _draft_cards(cards: dict, folder: Path, skin: int = 0) -> dict[str, Path]:
@@ -238,13 +298,77 @@ def _draft_cards(cards: dict, folder: Path, skin: int = 0) -> dict[str, Path]:
     return images
 
 
-def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> bool:
+#: 발행을 누르기 시작한 원고들. 메일까지 보기 전에 프로그램이 꺼지면 찍고에는 '작성 대기' 로
+#: 남는다. 그걸 다시 집으면 **같은 글이 또 공개되므로**, 여기 적힌 것은 쓰지 않고 사람에게 돌린다
+PUBLISHED_FILE = LOG_DIR / "published-drafts.txt"
+
+
+def _published_keys() -> list[str]:
+    try:
+        return PUBLISHED_FILE.read_text(encoding="utf-8").split("\n")
+    except FileNotFoundError:
+        return []
+
+
+def _mark_published(api: Zzikko, draft: dict, on: bool) -> None:
+    key = f"{api.base} {draft['id']}"
+    keys = [k for k in _published_keys() if k and k != key] + ([key] if on else [])
+    PUBLISHED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PUBLISHED_FILE.write_text("\n".join(keys), encoding="utf-8")
+
+
+def _set_aside(api: Zzikko, draft: dict) -> None:
+    """이미 발행한 원고를 '승인 대기' 로 돌린다. 지워지지 않고, 저절로 또 올라가지도 않는다."""
+    api.unapprove_draft(draft)
+    _mark_published(api, draft, False)
+    say(f"     원고 #{draft['id']} 는 이미 발행했으므로 '승인 대기' 로 돌렸습니다")
+    say("     다시 쓰려면 어드민에서 '작성 대기' 로 바꿔 주세요 (블로그에 올라간 글은 그대로입니다)")
+
+
+def _complete_draft(api: Zzikko, profile: Profile, draft: dict) -> None:
+    """메일까지 다 본 원고를 '편집기 입력 완료' 로 바꾼다.
+
+    작업하는 동안 '작성 대기' 로 돌려 두었으므로, 다시 집어서 그 표로 완료를 알린다.
+    한참 쉰 뒤라 연결이 끊겼을 수 있어 몇 번 해 본다.
+    """
+    for attempt in (1, 2, 3):
+        try:
+            again = api.claim_draft(profile)
+            if again is None or again["id"] != draft["id"]:
+                # 작업하는 사이 사람이 승인을 거뒀거나 지웠다. 남의 원고를 집었으면 돌려놓는다
+                if again is not None:
+                    api.finish_draft(again, False)
+                break
+            api.finish_draft(again, True)
+            _mark_published(api, draft, False)
+            say(f"     원고 #{draft['id']} 를 '편집기 입력 완료' 로 바꿨습니다")
+            return
+        except Exception as error:
+            say(f"     원고 완료를 알리지 못했습니다 ({attempt}/3) {type(error).__name__}: {error}")
+            api.session.close()
+            time.sleep(2)
+    say(f"     !! 원고 #{draft['id']} 를 완료로 바꾸지 못했습니다. 어드민에서 상태를 확인해 주세요")
+    human.call_human()
+
+
+def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> dict | None:
+    """원고 하나를 편집기에 적는다. 다 적었으면 그 원고를 돌려준다.
+
+    ⚠️ 집자마자 **'작성 대기' 로 돌려 둔다.** 뉴스와 메일까지 본 뒤에야 `_complete_draft` 가 완료로
+    바꾼다. 도중에 꺼지거나 중지해도 원고가 '입력 중' 에 갇히지 않고 그대로 남는다.
+    """
     draft = api.claim_draft(profile)
     if draft is None:
         say("     작성 대기 원고가 없습니다. 편집기를 열어 둡니다.")
-        return False
+        return None
+    api.finish_draft(draft, False)
+    if f"{api.base} {draft['id']}" in _published_keys():
+        say(f"     !! 원고 #{draft['id']} 는 지난번에 발행을 누른 뒤 프로그램이 꺼졌습니다. 또 쓰지 않습니다")
+        _set_aside(api, draft)
+        return None
 
     done = False
+    missed: list[str] = []
     say(f"     찍고 원고 #{draft['id']} 입력을 시작합니다")
     try:
         with TemporaryDirectory(prefix="zzikko-blog-") as folder:
@@ -267,17 +391,38 @@ def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> bool:
             if draft.get("links"):
                 blocks.append(("text", "출처 및 참고 링크"))
                 for link in draft["links"]:
-                    blocks.extend([("text", link["title"]), ("text", link["url"])])
+                    # 텍스트가 비면 주소를 그대로 적고, 있으면 그 글자에 링크를 건다
+                    blocks.append(("link", (link.get("title", ""), link["url"])))
             # 카드용 Playwright는 편집기와 별도 스레드에서 실행한다.
             with ThreadPoolExecutor(max_workers=1) as executor:
                 images = executor.submit(_draft_cards, cards, Path(folder), profile.skin).result()
-            done = write_post(editor, frame, draft["title"], blocks, images, log=say)
+            done = write_post(editor, frame, draft["title"], blocks, images, log=say, missed=missed)
     finally:
-        api.finish_draft(draft, done)
-    if not done:
-        say("     원고 입력을 마치지 못해 작성 대기열로 돌렸습니다")
+        if not done:
+            say("     원고 입력을 마치지 못했습니다. '작성 대기' 로 그대로 둡니다")
+            human.call_human()
+    return {**draft, "missed": missed} if done else None
+
+
+def _publish_draft(context, api: Zzikko, account: Account, draft: dict, editor, frame) -> bool:
+    """발행까지 누른다. 스스로 확인하지 못하면 사람에게 맡긴다. 올라갔으면 True."""
+    # ⚠️ 누르기 **전에** 적는다. 누른 뒤에 적으면 그 사이 꺼졌을 때 모른다
+    _mark_published(api, draft, True)
+    if draft["missed"]:
+        say(f"     !! 링크를 못 건 글이라 발행하지 않았습니다: {', '.join(draft['missed'])}")
+        prompt = "링크가 빠진 곳이 있어 발행하지 않았어요. 링크를 걸고 직접 발행한 뒤 확인을 누르세요."
+        pressed = False
+    else:
+        done = publish(editor, frame, log=say, stopped=stopped)
+        if done:
+            return True
+        pressed = done is None
+        prompt = "발행됐는지 확인하지 못했어요. 블로그를 보고, 안 올라갔으면 직접 발행한 뒤 확인을 누르세요."
+    if not stopped():
         human.call_human()
-    return done
+        keep_alive(context, lambda: hold(account.login_id, prompt))
+    # 중지했어도 이미 눌렀으면 올라간 것으로 친다. 모를 때는 또 쓰지 않는 쪽이 낫다
+    return not stopped() or pressed or is_published(editor)
 
 
 def run_account(
@@ -288,6 +433,7 @@ def run_account(
     shot: bool = False,
     keep: bool = True,
     test_write: bool = False,
+    login_only: bool = False,
 ) -> str:
     say(f"  {account.login_id}: 크롬 창을 엽니다...")
     with launch(profile, account, headless=settings.headless) as context:
@@ -297,43 +443,44 @@ def run_account(
             say(f"  {account.login_id}: IP 가 {seen} 로 바뀌었습니다. 건너뜁니다")
             return NEED_HUMAN
 
-        # 로그인하는 동안만 쓸 폰 UA 를 넘긴다 (PC → 모바일 → PC)
-        result = login(context, account, log=say, mobile_agent=profile.agent)
+        # 로그인은 사람이 한다. 안 돼 있으면 창을 띄우고 기다린다
+        def wait_for_login(message: str) -> None:
+            # 기다리는 동안 어드민에도 '필요' 로 보이게 먼저 알린다. 못 알려도 로그인은 받는다
+            try:
+                api.need_login(profile)
+            except Exception as error:
+                say(f"     로그인 상태를 적지 못했습니다. {type(error).__name__}: {error}")
+            keep_alive(context, lambda: popup(message))
 
-        # 막힌 자리는 사진으로 남긴다 — 글자만으로는 캡차인지 기기등록인지 모른다
-        if shot or result != OK:
+        result = ensure_login(
+            context, account, alert=wait_for_login, stopped=lambda: stopped() or settings.headless, log=say
+        )
+
+        if result != OK and settings.headless:
+            say("     headless 로는 직접 로그인할 수 없습니다. settings.json 에서 headless 를 꺼 주세요")
+        if login_only and result == OK and not will_last(context):
+            # 지금은 들어가 있어도 크롬을 닫으면 풀린다. '완료' 로 적으면 안 된다
+            say("     !! '로그인 상태 유지' 를 켜지 않아 크롬을 닫으면 풀립니다. 다시 '로그인' 을 눌러 주세요")
+            api.need_login(profile)
+            return NEED_HUMAN
+
+        if shot or (result != OK and not login_only):
             path = save_shot(context, f"{account.login_id}-{result}")
             if path:
                 say(f"     화면을 남겼습니다: {path}")
 
-        if result == NEED_HUMAN:
-            # 창을 띄워 둔 채 사람이 풀 때까지 기다린다. 자동으로 뚫지 않는다.
-            say("     ---------------------------------------------------")
-            say("     크롬 창에서 직접 확인을 끝내 주세요 (창이 뒤에 숨어 있을 수 있습니다)")
-            say("     프로그램은 여기서 사장님을 기다립니다. 멈춘 게 아닙니다.")
-            say("     ---------------------------------------------------")
-            ask("     끝나면 Enter (건너뛰려면 그냥 Enter): ")
-            page = context.pages[0] if context.pages else None
-            result = OK if page is not None and logged_in(page, timeout=5) else NEED_HUMAN
-            if result == OK and page is not None:
-                # 사람이 풀어 준 경우에도 PC 로 돌려 둔다 — 글쓰기는 PC 화면에서 한다
-                say("     PC 버전으로 되돌립니다")
-                to_pc(context, page)
-                page.goto("https://www.naver.com", wait_until="domcontentloaded")
-            after = save_shot(context, f"{account.login_id}-after")
-            if after:
-                say(f"     확인 뒤 화면: {after}")
-
-        # 사람 확인이 필요했던 건 '실패'로 적지 않는다 — 아이디가 막힌 게 아니다
-        if result in (OK, FAILED):
+        if result == OK:
             try:
-                api.report_login(account, ok=(result == OK), profile=profile.name)
+                api.report_login(account, ok=True, profile=profile.name)
             except ZzikkoError as error:
                 say(f"     보고 실패: {error}")
 
+        if login_only:
+            return result
+
         # 로그인이 됐으면 블로그 탭을 거쳐 글쓰기까지 들어가 둔다.
         # 시험 글 또는 찍고에서 검수된 원고를 편집기에 입력한다
-        wrote_draft = False
+        wrote_draft = None
         if result == OK:
             say(f"  {account.login_id}: 블로그 → 글쓰기로 들어갑니다")
             page = context.pages[0] if context.pages else None
@@ -363,15 +510,33 @@ def run_account(
                     if path:
                         say(f"     화면을 남겼습니다: {path}")
 
-        if wrote_draft and not settings.headless and not stopped():
-            editor.bring_to_front()
-            hold(account.login_id, "편집기에서 임시저장 또는 발행을 완료한 뒤 확인을 누르면 뉴스와 메일로 이동합니다.")
+        if wrote_draft:
+            finished = published = False
             try:
-                _open_news_and_mail(context)
+                if not settings.headless and not stopped():
+                    editor.bring_to_front()
+                    published = True  # 누르다 넘어지면 올라갔는지 모른다. 또 쓰지 않는 쪽을 고른다
+                    published = _publish_draft(context, api, account, wrote_draft, editor, frame)
+                    if published:
+                        _open_news_and_mail(context)
+                        finished = not stopped()
             except (PlaywrightError, RuntimeError) as error:
                 say(f"     작성 후 이동을 마치지 못했습니다: {error}")
+            finally:
+                if finished:
+                    _complete_draft(api, profile, wrote_draft)
+                elif published:
+                    say("     발행은 했지만 메일까지 마치지 못했습니다")
+                    try:
+                        _set_aside(api, wrote_draft)
+                    except Exception as error:
+                        # 적어 둔 번호가 남아 있어서 다음에 집어도 또 쓰지 않는다
+                        say(f"     !! {type(error).__name__}: {error}")
+                else:
+                    _mark_published(api, wrote_draft, False)
+                    say(f"     발행하지 않아 원고 #{wrote_draft['id']} 를 '작성 대기' 로 둡니다")
         elif keep:
-            hold(account.login_id)
+            keep_alive(context, lambda: hold(account.login_id))
         return result
 
 
@@ -383,6 +548,7 @@ def run_profile(
     shot: bool = False,
     keep: bool = True,
     test_write: bool = False,
+    login_only: bool = False,
 ) -> None:
     say("")
     say(f"[{profile.name}] 아이디 {len(profile.accounts)}개")
@@ -436,7 +602,7 @@ def run_profile(
             say("  중지했습니다")
             return
         try:
-            result = run_account(profile, account, settings, api, shot, keep, test_write)
+            result = run_account(profile, account, settings, api, shot, keep, test_write, login_only)
         except Exception as error:  # 한 계정이 넘어져도 나머지는 돌린다
             say(f"  {account.login_id}: 열지 못했습니다. {type(error).__name__}: {error}")
             result = FAILED
@@ -563,8 +729,19 @@ def clean_only() -> int:
     return clean_pending(api)
 
 
-def run(only: str | None = None, shot: bool = False, keep: bool = True, test_write: bool = False) -> int:
-    """실제로 도는 몸통. 터미널(`main`)과 화면(`gui.py`)이 같이 쓴다."""
+def run(
+    only: str | None = None,
+    shot: bool = False,
+    keep: bool = True,
+    test_write: bool = False,
+    names: set[str] | None = None,
+    login_only: bool = False,
+) -> int:
+    """실제로 도는 몸통. 터미널(`main`)과 자동 작업(`watch.py`)이 같이 쓴다.
+
+    `names` 를 주면 그 프로필들만 돈다 — 원고가 없는 계정으로 로그인하지 않게.
+    `login_only` 면 글은 안 쓰고, 어드민에서 로그인 상태가 '필요' 인 프로필만 차례로 로그인시킨다.
+    """
 
     try:
         settings = Settings.load()
@@ -572,13 +749,16 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
         say(error)
         return 1
 
-    say(
-        f"돌립니다 — 프로필 {only or '(전부)'}"
-        f" / 시험 글 쓰기 {'켬' if test_write else '끔'}"
-        f" / 창 열어두기 {'켬' if keep else '끔'}"
-        f" / 화면 남기기 {'켬' if shot else '끔'}"
-    )
-    if not test_write:
+    if login_only:
+        say("로그인 상태가 '필요' 인 프로필을 차례로 엽니다")
+    else:
+        say(
+            f"돌립니다 — 프로필 {only or ', '.join(sorted(names or ())) or '(전부)'}"
+            f" / 시험 글 쓰기 {'켬' if test_write else '끔'}"
+            f" / 창 열어두기 {'켬' if keep else '끔'}"
+            f" / 화면 남기기 {'켬' if shot else '끔'}"
+        )
+    if not test_write and not login_only:
         say("  찍고에서 선택한 프로필의 작성 대기 원고를 가져옵니다")
     _say_bona_mode()
 
@@ -598,11 +778,22 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
         say(error)
         return 1
 
+    if names is not None:
+        profiles = [p for p in profiles if p.name in names]
+    if login_only:
+        if any(p.logged_in is None for p in profiles):
+            say("찍고가 아직 로그인 상태를 알려 주지 않습니다. 웹을 먼저 배포해 주세요.")
+            return 1
+        profiles = [p for p in profiles if p.accounts and not p.logged_in]
+        if not profiles:
+            say("로그인이 필요한 프로필이 없습니다.")
+            return 0
+        say(f"  {len(profiles)}개: {', '.join(p.name for p in profiles)}")
     if not profiles:
         say("돌릴 프로필이 없습니다. 찍고 어드민 > 블로그 프로필에서 추가해 주세요.")
         return 1
 
-    if keep and settings.headless:
+    if (keep or login_only) and settings.headless:
         # 창이 안 뜨는데 붙잡아 봐야 볼 것이 없다
         say("settings.json 의 headless 가 true 라 창이 뜨지 않습니다. false 로 바꿔 주세요.")
         return 1
@@ -613,7 +804,7 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
             if stopped():
                 say("중지했습니다")
                 break
-            run_profile(profile, settings, api, tally, shot, keep, test_write)
+            run_profile(profile, settings, api, tally, shot, keep, test_write, login_only)
             if index < len(profiles) - 1 and not settings.vpn_command and not _bona_watching():
                 nxt = profiles[index + 1]
                 # 다음 프로필이 **같은 IP** 면 VPN 을 그대로 둬도 된다 (목록이 IP 순으로 온다)
@@ -632,9 +823,12 @@ def run(only: str | None = None, shot: bool = False, keep: bool = True, test_wri
     if _log_file:
         say(f"기록: {_log_file.name}")
     summary = f"끝났습니다. 성공 {tally[OK]} · 실패 {tally[FAILED]} · 사람 확인 필요 {tally[NEED_HUMAN]}"
+    if login_only:
+        # IP 가 안 맞아 열지도 못한 것까지 '남음' 으로 센다
+        summary = f"로그인 끝. 완료 {tally[OK]} · 아직 필요 {len(profiles) - tally[OK]}"
     say("")
     say(summary)
-    if keep:
+    if (keep or login_only) and not stopped():
         # 이것저것 다 끝났으면 창 하나 띄우고 멈춘다 (눈으로 보라고)
         finish_alert(summary)
     return 0

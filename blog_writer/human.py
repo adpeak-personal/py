@@ -24,7 +24,6 @@ import time
 
 import pyautogui
 import pygetwindow
-import pyperclip
 from playwright.sync_api import Page
 
 # 사람이 버튼을 정가운데로 누르지는 않는다. 칸 안쪽에서 조금 흩어 놓는다
@@ -109,17 +108,11 @@ def mouse_works(log=print) -> bool:
 
 
 
-def move_and_click(page: Page, selector: str, log=print) -> bool:
-    """그 칸까지 마우스를 **부드럽게** 옮기고 누른다.
+def click_locator(page: Page, element, label: str = "", log=print, timeout: int = 10_000) -> bool:
+    """**찾아 둔 자리(locator)** 까지 마우스를 부드럽게 옮기고 누른다.
 
     칸을 못 찾거나 화면 밖이면 False 를 돌려준다 — 그때는 부르는 쪽이
     평범한 클릭으로 돌아가면 된다. 엉뚱한 곳을 누르는 것보다 낫다.
-    """
-    return click_locator(page, page.locator(selector).first, selector, log)
-
-
-def click_locator(page: Page, element, label: str = "", log=print, timeout: int = 10_000) -> bool:
-    """`move_and_click` 과 같되, **찾아 둔 자리(locator)** 를 받는다.
 
     iframe 안의 요소(글쓰기 편집기가 `mainFrame` 안에 있다)나 글자로 골라낸 자리를
     누를 때 쓴다. `page` 는 **맨 위 창**이어야 한다 — 창 위치·배율을 거기서 재기 때문이다.
@@ -170,50 +163,6 @@ def click_locator(page: Page, element, label: str = "", log=print, timeout: int 
     pyautogui.click()
     rest(0.3, 0.9)
     return True
-
-
-def paste(text: str) -> bool:
-    """클립보드로 붙여넣는다.
-
-    한 글자씩 치면 간격이 고르고, 한글은 조합 과정이 또 달라서 티가 난다.
-    사람도 비밀번호는 붙여넣는다.
-
-    ⚠️ **붙여넣기 전에 `ctrl+a` 로 칸을 비운다.** 칸에 뭔가 남아 있으면 뒤에 이어 붙어
-    비밀번호가 엉뚱해진다. 자동완성이나 앞선 시도가 남긴 글자가 실제로 들어간다.
-
-    동작 사이사이를 쉰다 — 복사·전체선택·붙여넣기가 한 호흡에 끝나면 사람 손이 아니다.
-    """
-    if not mouse_works():
-        return False
-    pyperclip.copy(text)
-    rest(0.3, 0.9)
-    pyautogui.hotkey("ctrl", "a")
-    rest(0.3, 0.9)
-    pyautogui.hotkey("ctrl", "v")
-    rest(0.3, 0.9)
-    return True
-
-
-def paste_append(text: str) -> None:
-    """붙여넣되 **칸을 비우지 않는다.**
-
-    ⚠️ 편집기(글 쓰는 곳)에서는 `paste()` 를 쓰면 안 된다. 거기서 `ctrl+a` 는
-    칸 하나가 아니라 **글 전체**를 고르기 때문에, 앞서 쓴 제목·본문·사진이 통째로
-    지워지고 붙여넣는 것만 남는다. 로그인 칸에는 `paste()`, 글에는 이걸 쓴다.
-    """
-    pyperclip.copy(text)
-    rest(0.3, 0.9)
-    pyautogui.hotkey("ctrl", "v")
-    rest(0.4, 1.0)
-
-
-def press(*keys: str, low: float = 0.4, high: float = 1.0) -> None:
-    """키를 누르고 사람처럼 쉰다. `press('ctrl', 'end')` 처럼 조합도 된다."""
-    if len(keys) == 1:
-        pyautogui.press(keys[0])
-    else:
-        pyautogui.hotkey(*keys)
-    rest(low, high)
 
 
 def focus_window(page: Page) -> None:

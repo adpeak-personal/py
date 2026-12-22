@@ -44,7 +44,7 @@ class Zzikko:
     def profiles(self, only: str | None = None) -> list[Profile]:
         """돌릴 프로필과 그 안의 계정들.
 
-        ⚠️ 응답에 **비밀번호가 들어 있다.** 로그에 찍거나 파일로 떨구지 말 것.
+        ⚠️ 응답에 **프록시 비밀번호가 들어 있다.** 로그에 찍거나 파일로 떨구지 말 것.
         """
         res = self.session.get(
             f"{self.base}/admin/blog/runner",
@@ -64,15 +64,14 @@ class Zzikko:
                     proxy_port=row.get("proxyPort"),
                     proxy_user=row.get("proxyUser") or "",
                     proxy_pass=row.get("proxyPass") or "",
-                    user_agent=row.get("userAgent") or "",
                     expected_ip=row.get("expectedIp") or "",
                     vpn_location=row.get("vpnLocation") or "",
                     skin=int(row.get("skin") or 0),
+                    logged_in=row.get("loggedIn"),
                     accounts=[
                         Account(
                             id=a["id"],
                             login_id=a["loginId"],
-                            password=a["password"],
                             last_login_check_at=a.get("lastLoginCheckAt"),
                         )
                         for a in row.get("accounts", [])
@@ -105,6 +104,20 @@ class Zzikko:
             raise ZzikkoError(f"IP 를 기록하지 못했습니다({res.status_code}): {self._message(res)}")
 
     # ------------------------------------------------------------------
+    def drafts(self) -> list[dict]:
+        """원고 목록 전부 (제목·프로필·상태). **읽기만 한다** — 집어가는 건 `claim_draft` 다."""
+        out: list[dict] = []
+        page = 1
+        while True:
+            res = self.session.get(f"{self.base}/admin/blog/drafts", params={"page": page}, timeout=20)
+            if not res.ok:
+                raise ZzikkoError(f"원고 목록을 받지 못했습니다({res.status_code}): {self._message(res)}")
+            body = res.json()
+            out += body["items"]
+            if page * body["size"] >= body["total"]:
+                return out
+            page += 1
+
     def claim_draft(self, profile: Profile) -> dict | None:
         res = self.session.post(
             f"{self.base}/admin/blog/runner/drafts/claim",
@@ -121,6 +134,26 @@ class Zzikko:
         )
         if not res.ok:
             raise ZzikkoError(f"원고 상태를 저장하지 못했습니다({res.status_code}): {self._message(res)}")
+
+    def unapprove_draft(self, draft: dict) -> None:
+        """'작성 대기' 를 '승인 대기' 로 거둔다. 사람이 다시 승인하기 전에는 안 내려온다."""
+        res = self.session.patch(
+            f"{self.base}/admin/blog/drafts/{draft['id']}/approval", json={"approved": False}, timeout=20
+        )
+        if not res.ok:
+            raise ZzikkoError(f"원고를 승인 대기로 돌리지 못했습니다({res.status_code}): {self._message(res)}")
+
+    def need_login(self, profile: Profile) -> None:
+        """로그인이 풀려 있다고 알린다 (어드민의 '로그인 상태' 가 '필요' 가 된다).
+
+        ⚠️ `report_login(ok=False)` 로 알리지 않는다. 그건 계정을 '쓸 수 없음' 으로 내려서
+        다음부터 아예 안 돈다.
+        """
+        res = self.session.patch(
+            f"{self.base}/admin/blog/profiles/{profile.id}/login", json={"loggedIn": False}, timeout=20
+        )
+        if not res.ok:
+            raise ZzikkoError(f"로그인 상태를 적지 못했습니다({res.status_code}): {self._message(res)}")
 
     def report_login(self, account: Account, ok: bool, profile: str | None = None) -> None:
         """로그인 결과를 알린다. 실패로 보고하면 그 계정이 '쓸 수 없음'으로 내려간다."""
