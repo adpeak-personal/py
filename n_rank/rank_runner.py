@@ -51,17 +51,13 @@ def confirm_browser(device, *, log_ip, stop_event, tether=None):
         raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
     message = log_ip(device)
 
-    tether.say(f"흠~~~~~~~~~~~~~~~~~~ 보자보자보야야야야")
+    if tether is not None:
+        tether.say(f"흠~~~~~~~~~~~~~~~~~~ 보자보자보야야야야")
 
     pg.alert(f"{message}\n\n확인을 누르면 {device} Chrome을 실행합니다.",
              title=f"네이버 순위 검사 · {device} 실행 전")
     if stop_event.is_set():
         raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
-
-def pause_at_search_entry(device):
-    import pyautogui as pg
-    
-    pg.alert("잠깐 대기!", title=f"네이버 순위 검사 · {device}")
 
 
 def mobile_window(context, profile):
@@ -121,7 +117,7 @@ def go_next(page, host, number):
     return False
 
 
-def search_device(launch_browser, keyword, target, device, profile, on_entry=None, tether=None, log_ip=None):
+def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None):
     options = {"locale": "ko-KR"}
     host = "search.naver.com"
     if device == "모바일":
@@ -164,8 +160,6 @@ def search_device(launch_browser, keyword, target, device, profile, on_entry=Non
             if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
                 raise AccessLimited("검색 서비스 확인 화면이 표시돼 중지합니다.")
             page.wait_for_timeout(FIRST_PAGE_MS)
-            if on_entry:
-                on_entry(device)
             for number in range(1, MAX_PAGES + 1):
                 stage = f"{number}페이지 결과 확인"
                 if number > 1:
@@ -206,7 +200,7 @@ class AccessLimited(Exception):
     pass
 
 
-def search(launch_browser, keyword, url, profile, on_entry=None, tether=None, log_ip=None):
+def search(launch_browser, keyword, url, profile, tether=None, log_ip=None):
     target = document_key(url if "://" in url else "https://" + url)
     rows = []
     retried = False
@@ -215,7 +209,7 @@ def search(launch_browser, keyword, url, profile, on_entry=None, tether=None, lo
             time.sleep(DEVICE_GAP_SECONDS)
         while True:
             try:
-                rows.append(search_device(launch_browser, keyword, target, device, profile, on_entry, tether, log_ip))
+                rows.append(search_device(launch_browser, keyword, target, device, profile, tether, log_ip))
                 break
             except SlowLoad:
                 if retried:
@@ -237,7 +231,7 @@ def api(session, base, path, payload, login=None):
     return response.json()
 
 
-def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, on_entry=None, tether=None, max_jobs=None, log_ip=None):
+def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, tether=None, max_jobs=None, log_ip=None):
     stop = stop if stop is not None else Event()
     previous_mobile = None
     completed = 0
@@ -253,7 +247,7 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
             try:
                 if tether:
                     tether.renew()
-                report = search(launch_browser, job["keyword"], job["url"], profile, on_entry, tether, log_ip)
+                report = search(launch_browser, job["keyword"], job["url"], profile, tether, log_ip)
             except (RuntimeError, AccessLimited) as error:
                 report = {"error": str(error)[:200], "rows": []}
             api(session, base, f"/runner/{job['id']}/result", {
@@ -285,12 +279,8 @@ def main():
     parser.add_argument("--server", default=os.getenv("ZZIKKO_RANK_SERVER"))
     parser.add_argument("--once", action="store_true", help="대기열에서 최대 한 건만 처리")
     parser.add_argument("--headless", action="store_true", help="브라우저 창 없이 실행")
-    parser.add_argument("--pause", action="store_true", help="PC·모바일 첫 화면에서 확인을 기다림")
     parser.add_argument("--channel", default="chrome", help="chrome, msedge 또는 chromium")
     args = parser.parse_args()
-    if args.pause and args.headless:
-        parser.error("--pause는 브라우저 창을 띄울 때만 사용할 수 있습니다.")
-    on_entry = pause_at_search_entry if args.pause else None
     session_token = os.getenv("ZZIKKO_RANK_SESSION")
     login = None
     if args.keyword or args.url:
@@ -331,12 +321,12 @@ def main():
                 **device["viewport"],
                 "scale": device["device_scale_factor"],
             }
-            print(json.dumps(search(launch_browser, args.keyword, args.url, profile, on_entry), ensure_ascii=False))
+            print(json.dumps(search(launch_browser, args.keyword, args.url, profile), ensure_ascii=False))
             return
         print("서버 연결 완료. 검사 작업을 기다리는 중입니다.", flush=True)
         watch_queue(
             launch_browser, args.server, session, args.device, login,
-            once=args.once, say=lambda line: print(line, flush=True), on_entry=on_entry,
+            once=args.once, say=lambda line: print(line, flush=True),
         )
 
 

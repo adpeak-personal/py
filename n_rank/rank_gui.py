@@ -10,7 +10,7 @@ from rank_tether import Tether, public_ip
 from playwright.sync_api import sync_playwright
 
 from rank_client import Settings, Zzikko
-from rank_runner import confirm_browser, pause_at_search_entry, watch_queue
+from rank_runner import confirm_browser, watch_queue
 
 
 class RankWindow:
@@ -37,8 +37,6 @@ class RankWindow:
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(controls, text="중지", state="disabled", command=self.stop)
         self.stop_button.pack(side="left", padx=(8, 0))
-        self.pause_each_device = tk.BooleanVar(value=False)
-        ttk.Checkbutton(controls, text="검색 결과 진입 후 추가 확인", variable=self.pause_each_device).pack(side="left", padx=(8, 0))
         self.status = tk.StringVar(value="중지됨")
         ttk.Label(controls, textvariable=self.status).pack(side="right")
 
@@ -63,8 +61,7 @@ class RankWindow:
         self.stop_button.configure(state="normal")
         self.status.set("실행 중")
         self.messages.put("작업기를 시작합니다.")
-        on_entry = pause_at_search_entry if self.pause_each_device.get() else None
-        self.worker = threading.Thread(target=self.run, args=(on_entry, tether))
+        self.worker = threading.Thread(target=self.run, args=(tether,))
         self.worker.start()
 
     def log_ip(self, device="서버 연결"):
@@ -75,7 +72,7 @@ class RankWindow:
         self.messages.put(f"[{device}] {message}")
         return message
 
-    def run(self, on_entry, use_tether):
+    def run(self, use_tether):
         try:
             tether = Tether(self.messages.put, self.stop_event) if use_tether else None
             settings = Settings.load()
@@ -89,8 +86,8 @@ class RankWindow:
                 self.messages.put("서버 연결 완료. 검사 작업을 기다리는 중입니다.")
                 watch_queue(
                     launch_browser, settings.api_base, client.session, None, client.login,
-                    stop=self.stop_event, say=self.messages.put, on_entry=on_entry, tether=tether, max_jobs=self.max_jobs,
-                    log_ip=partial(confirm_browser, log_ip=self.log_ip, stop_event=self.stop_event),
+                    stop=self.stop_event, say=self.messages.put, tether=tether, max_jobs=self.max_jobs,
+                    log_ip=partial(confirm_browser, log_ip=self.log_ip, stop_event=self.stop_event, tether=tether),
                 )
         except Exception as error:
             self.messages.put(f"작업기 오류: {error}")
