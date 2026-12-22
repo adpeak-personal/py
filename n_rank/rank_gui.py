@@ -10,7 +10,7 @@ from rank_tether import Tether, public_ip
 from playwright.sync_api import sync_playwright
 
 from rank_client import Settings, Zzikko
-from rank_runner import pause_at_search_entry, watch_queue
+from rank_runner import confirm_browser, pause_at_search_entry, watch_queue
 
 
 class RankWindow:
@@ -75,17 +75,6 @@ class RankWindow:
         self.messages.put(f"[{device}] {message}")
         return message
 
-    def confirm_browser(self, device):
-        import pyautogui as pg
-
-        if self.stop_event.is_set():
-            raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
-        message = self.log_ip(device)
-        pg.alert(f"{message}\n\n확인을 누르면 {device} Chrome을 실행합니다.",
-                 title=f"네이버 순위 검사 · {device} 실행 전")
-        if self.stop_event.is_set():
-            raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
-
     def run(self, on_entry, use_tether):
         try:
             tether = Tether(self.messages.put, self.stop_event) if use_tether else None
@@ -100,7 +89,8 @@ class RankWindow:
                 self.messages.put("서버 연결 완료. 검사 작업을 기다리는 중입니다.")
                 watch_queue(
                     launch_browser, settings.api_base, client.session, None, client.login,
-                    stop=self.stop_event, say=self.messages.put, on_entry=on_entry, tether=tether, max_jobs=self.max_jobs, log_ip=self.confirm_browser,
+                    stop=self.stop_event, say=self.messages.put, on_entry=on_entry, tether=tether, max_jobs=self.max_jobs,
+                    log_ip=partial(confirm_browser, log_ip=self.log_ip, stop_event=self.stop_event),
                 )
         except Exception as error:
             self.messages.put(f"작업기 오류: {error}")
