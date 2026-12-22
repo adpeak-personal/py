@@ -38,6 +38,10 @@ copy settings.sample.json settings.json
 
 `settings.json` 과 `profiles/` 는 git 에 올라가지 않는다 (`.gitignore`).
 
+## 네이버 순위 검사 작업기
+
+상위 폴더의 [독립 실행 안내](../README-rank.md)를 참고하세요.
+
 ## 찍고 쪽 준비
 
 **프로필 하나에 아이디 하나**다. IP 는 여러 프로필이 나눠 쓴다.

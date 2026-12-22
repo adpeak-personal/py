@@ -1,0 +1,330 @@
+"""Check public Naver search pages or process the zzikko admin queue."""
+
+import argparse
+import json
+import os
+import time
+import re
+import sys
+from functools import partial
+from threading import Event
+from urllib.parse import urljoin, parse_qs, unquote, urlencode, urlsplit
+
+import requests
+
+from playwright.sync_api import Error as BrowserError, sync_playwright
+
+from rank_client import Settings, Zzikko, ZzikkoError
+
+MAX_PAGES = 9
+PRE_SEARCH_MS = 10000
+FIRST_PAGE_MS = 6000
+NEXT_PAGE_MS = 4000
+DEVICE_GAP_SECONDS = 5
+JOB_GAP_SECONDS = 5
+RESULT_LINKS = (
+    'a[data-heatmap-target=".link"]:not(:has(.sds-comps-text-type-body1)), '
+    'a.link_tit, a.title_link, a.total_tit, a[data-nlog-area$=".tit"]'
+)
+
+
+def document_key(url):
+    parts = urlsplit(url)
+    host = re.sub(r"^(www\.|m\.)", "", parts.hostname or "")
+    path = unquote(parts.path).rstrip("/")
+    query = parse_qs(parts.query)
+    if host == "blog.naver.com" and path.lower() == "/postview.naver":
+        blog = query.get("blogId", [""])[0]
+        post = query.get("logNo", [""])[0]
+        if blog and post:
+            path = f"/{blog}/{post}"
+            query = {}
+    if host in {"blog.naver.com", "cafe.naver.com"} and re.fullmatch(r"/[^/]+/\d+", path):
+        return host, path, ""
+    return host, path, urlencode(sorted(query.items()), doseq=True)
+
+
+def pause_at_search_entry(device):
+    import pyautogui as pg
+
+    pg.alert("잠깐 대기!", title=f"네이버 순위 검사 · {device}")
+
+
+def mobile_window(context, profile):
+    # A Chrome popup can be narrower than a normal tabbed browser window.
+    width, height = int(profile["width"]), int(profile["height"])
+    opener = context.new_page()
+    with context.expect_page(timeout=8000) as popup:
+        opener.evaluate("""features => {window.open('about:blank', '_blank', features)}""",
+                        f"popup,width={width},height={height},left=10,top=10")
+    page = popup.value
+    opener.close()
+    cdp = context.new_cdp_session(page)
+    cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+    # width/height zero follow the real window without a zoom transform.
+    cdp.send("Emulation.setDeviceMetricsOverride", {
+        "mobile": True, "deviceScaleFactor": float(profile["scale"]),
+        "width": 0, "height": 0, "screenWidth": width, "screenHeight": height,
+    })
+    return page
+
+
+def go_next(page, host, number):
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.wait_for_timeout(450)
+    def matches(url):
+        u = urlsplit(url)
+        return (u.scheme == "https" and u.hostname == host and u.path == "/search.naver"
+                and parse_qs(u.query).get("page") == [str(number)])
+    links = page.locator('.page_wrap a[href], .sc_page a[href], .list_page a[href], a[data-nlog-area="pag.none.pag"]')
+    for link in reversed(links.filter(visible=True).all()):
+        href = urljoin(page.url, link.get_attribute("href") or "")
+        if not matches(href):
+            continue
+        old = page.url
+        try:
+            link.click(timeout=3000)
+            page.wait_for_url(matches, wait_until="domcontentloaded", timeout=10000)
+        except BrowserError:
+            if matches(page.url):
+                page.wait_for_load_state("domcontentloaded")
+            elif page.url == old:
+                response = page.goto(href, wait_until="domcontentloaded", timeout=20000)
+                if response and response.status in (403, 429):
+                    raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
+                if not response or response.status >= 400 or not matches(page.url):
+                    raise RuntimeError(f"{number}페이지 이동 실패")
+            else:
+                raise RuntimeError(f"{number}페이지 대신 다른 화면이 열렸습니다.")
+        return True
+    button = page.locator('.sc_page button.btn_next:visible:not([disabled]):not([aria-disabled="true"]), .page_wrap button.btn_next:visible:not([disabled]):not([aria-disabled="true"])').last
+    if button.count():
+        button.click(timeout=4000)
+        page.wait_for_url(matches, wait_until="domcontentloaded", timeout=10000)
+        return True
+    if links.count() and not page.locator('.btn_next[disabled], .btn_next[aria-disabled="true"], .sc_page .btn_next.disabled, .page_wrap .btn_next.disabled').count():
+        raise RuntimeError(f"{number}페이지 링크를 찾지 못했습니다.")
+    return False
+
+
+def search_device(launch_browser, keyword, target, device, profile, on_entry=None, tether=None, log_ip=None):
+    options = {"locale": "ko-KR"}
+    host = "search.naver.com"
+    if device == "모바일":
+        host = "m.search.naver.com"
+        options.update(
+            user_agent=profile["userAgent"],
+            no_viewport=True,
+        )
+    report = dict(device=device, page=1, position=None, count=0, link="", error="")
+    if device == "모바일":
+        report["mobileProfile"] = profile["name"]
+    stage = "브라우저 열기"
+    launch_options = {}
+    if device == "모바일":
+        launch_options["args"] = [f"--window-size={int(profile['width'])},{int(profile['height'])}"]
+    if log_ip:
+        log_ip(device)
+    try:
+        with launch_browser(**launch_options) as browser, browser.new_context(**options) as context:
+            page = mobile_window(context, profile) if device == "모바일" else context.new_page()
+            stage = "네이버 메인 열기"
+            page.set_default_timeout(8000)
+            home = "https://m.naver.com/" if device == "모바일" else "https://www.naver.com/"
+            main = page.goto(home, wait_until="domcontentloaded", timeout=20000)
+            if main and main.status in (403, 429):
+                raise AccessLimited("네이버 메인 접근 제한으로 중지합니다.")
+            if not main or not main.ok:
+                raise RuntimeError("네이버 메인 페이지를 열지 못했습니다.")
+            stage = "검색 전 대기"
+            page.wait_for_timeout(PRE_SEARCH_MS)
+            if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
+                raise AccessLimited("네이버 확인 화면이 표시돼 중지합니다.")
+            stage = "첫 페이지 열기"
+            url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
+            response = page.goto(url, wait_until="domcontentloaded", timeout=12000 if tether else 20000)
+            if response and response.status in (403, 429):
+                raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
+            if not response or response.status >= 400:
+                raise RuntimeError("네이버 검색 페이지를 열지 못했습니다.")
+            if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
+                raise AccessLimited("검색 서비스 확인 화면이 표시돼 중지합니다.")
+            page.wait_for_timeout(FIRST_PAGE_MS)
+            if on_entry:
+                on_entry(device)
+            for number in range(1, MAX_PAGES + 1):
+                stage = f"{number}페이지 결과 확인"
+                if number > 1:
+                    page.wait_for_timeout(NEXT_PAGE_MS)
+                visible = page.locator(RESULT_LINKS).filter(visible=True)
+                empty = page.get_by_text(re.compile(r"검색결과가 없습니다|검색 결과가 없습니다")).filter(visible=True)
+                visible.or_(empty).first.wait_for()
+                links = visible.evaluate_all(
+                    "(links) => links.map(a => a.href).filter(url => /^https?:/i.test(url))"
+                )
+                documents = dict.fromkeys(document_key(link) for link in links)
+                report.update(page=number, count=len(documents))
+                for position, key in enumerate(documents, 1):
+                    if key[0] == target[0] and (not target[1] or key[1] == target[1]) and (
+                        not target[2] or key[2] == target[2]
+                    ):
+                        report.update(position=position, link=page.url)
+                        return report
+                if number == MAX_PAGES or not documents:
+                    break
+                stage = f"{number + 1}페이지 이동"
+                if not go_next(page, host, number + 1):
+                    break
+    except BrowserError as error:
+        if tether and stage == "첫 페이지 열기" and type(error).__name__ == "TimeoutError":
+            raise SlowLoad() from error
+        report["error"] = f"{device} {stage} 실패 ({type(error).__name__})"
+    except RuntimeError as error:
+        report["error"] = str(error)
+    return report
+
+
+class SlowLoad(Exception):
+    pass
+
+
+class AccessLimited(Exception):
+    pass
+
+
+def search(launch_browser, keyword, url, profile, on_entry=None, tether=None, log_ip=None):
+    target = document_key(url if "://" in url else "https://" + url)
+    rows = []
+    retried = False
+    for device in ("PC", "모바일"):
+        if rows:
+            time.sleep(DEVICE_GAP_SECONDS)
+        while True:
+            try:
+                rows.append(search_device(launch_browser, keyword, target, device, profile, on_entry, tether, log_ip))
+                break
+            except SlowLoad:
+                if retried:
+                    raise RuntimeError("첫 페이지 연결이 계속 느려 중지합니다.")
+                retried = True
+                tether.say("첫 페이지 12초 초과. Chrome 종료 후 한 번 재연결합니다.")
+                tether.renew()
+    return {"error": "", "rows": rows}
+
+
+def api(session, base, path, payload, login=None):
+    url = f"{base.rstrip('/')}/api/v1/admin/rank{path}"
+    response = session.post(url, json=payload, timeout=20, allow_redirects=False)
+    if response.status_code == 401 and login:
+        login()
+        response = session.post(url, json=payload, timeout=20, allow_redirects=False)
+    if response.status_code != 200:
+        raise ZzikkoError(f"순위 검사 서버 요청 실패 ({response.status_code})")
+    return response.json()
+
+
+def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, on_entry=None, tether=None, max_jobs=None, log_ip=None):
+    stop = stop if stop is not None else Event()
+    previous_mobile = None
+    completed = 0
+    while not stop.is_set():
+        claim = {"deviceName": device} if device else {"rotateMobile": True}
+        if not device and previous_mobile:
+            claim["previousMobileProfile"] = previous_mobile
+        job = api(session, base, "/runner/claim", claim, login)["item"]
+        if job:
+            say(f"검사 중 #{job['id']} · {job['keyword']}")
+            profile = job["mobileProfile"]
+            previous_mobile = profile["name"]
+            try:
+                if tether:
+                    tether.renew()
+                report = search(launch_browser, job["keyword"], job["url"], profile, on_entry, tether, log_ip)
+            except (RuntimeError, AccessLimited) as error:
+                report = {"error": str(error)[:200], "rows": []}
+            api(session, base, f"/runner/{job['id']}/result", {
+                "token": job["token"],
+                "report": report,
+            }, login)
+            if report["error"]:
+                say(report["error"])
+                return
+            for row in report["rows"]:
+                message = row["error"] or (f"{row['page']}쪽 {row['position']}위" if row["position"] else f"{row['page']}쪽까지 미발견")
+                say(f"{row['device']} · {message}")
+            say(f"검사 저장 완료 #{job['id']}")
+            completed += 1
+            if max_jobs is not None and completed >= max_jobs:
+                say(f"{completed}건 저장 후 중지합니다.")
+                return
+        if once or stop.wait(JOB_GAP_SECONDS if job else 10):
+            if once and not job:
+                say("현재 대기 중인 검사 작업이 없습니다.")
+            return
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--keyword")
+    parser.add_argument("--url")
+    parser.add_argument("--device", help="모바일 기기 고정 (기본: 대기열에서는 순환, 단건에서는 Galaxy S24)")
+    parser.add_argument("--server", default=os.getenv("ZZIKKO_RANK_SERVER"))
+    parser.add_argument("--once", action="store_true", help="대기열에서 최대 한 건만 처리")
+    parser.add_argument("--headless", action="store_true", help="브라우저 창 없이 실행")
+    parser.add_argument("--pause", action="store_true", help="PC·모바일 첫 화면에서 확인을 기다림")
+    parser.add_argument("--channel", default="chrome", help="chrome, msedge 또는 chromium")
+    args = parser.parse_args()
+    if args.pause and args.headless:
+        parser.error("--pause는 브라우저 창을 띄울 때만 사용할 수 있습니다.")
+    on_entry = pause_at_search_entry if args.pause else None
+    session_token = os.getenv("ZZIKKO_RANK_SESSION")
+    login = None
+    if args.keyword or args.url:
+        if not args.keyword or not args.url or args.server:
+            parser.error("단건 검색에는 --keyword와 --url을 함께 지정하세요.")
+    elif session_token:
+        if not args.server:
+            parser.error("ZZIKKO_RANK_SESSION을 사용하려면 --server를 지정하세요.")
+        session = requests.Session()
+        session.headers["Cookie"] = f"zzikko_session={session_token}"
+    else:
+        try:
+            settings = Settings.load()
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if args.server and args.server.rstrip("/") != settings.api_base:
+            parser.error("자동 로그인 서버는 settings.json의 api_base와 같아야 합니다.")
+        args.server = settings.api_base
+        client = Zzikko(settings)
+        session = client.session
+        login = client.login
+        try:
+            login()
+        except (requests.RequestException, ZzikkoError) as error:
+            parser.exit(1, f"{error}\n")
+
+    sys.stdout.reconfigure(encoding="utf-8")
+    with sync_playwright() as playwright:
+        launch_browser = partial(playwright.chromium.launch, channel=args.channel, headless=args.headless)
+        if args.keyword:
+            device_name = args.device or "Galaxy S24"
+            device = playwright.devices.get(device_name)
+            if not device or not device["is_mobile"]:
+                parser.error("Playwright 모바일 기기 이름을 지정하세요.")
+            profile = {
+                "name": device_name,
+                "userAgent": device["user_agent"],
+                **device["viewport"],
+                "scale": device["device_scale_factor"],
+            }
+            print(json.dumps(search(launch_browser, args.keyword, args.url, profile, on_entry), ensure_ascii=False))
+            return
+        print("서버 연결 완료. 검사 작업을 기다리는 중입니다.", flush=True)
+        watch_queue(
+            launch_browser, args.server, session, args.device, login,
+            once=args.once, say=lambda line: print(line, flush=True), on_entry=on_entry,
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -389,6 +389,7 @@ def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> dict | 
                     cards[key] = section["card"]
                     blocks.append(("image", key))
             if draft.get("links"):
+                blocks.append(("blank", ""))  # 본문과 링크 사이는 한 줄 띄운다
                 blocks.append(("text", "출처 및 참고 링크"))
                 for link in draft["links"]:
                     # 텍스트가 비면 주소를 그대로 적고, 있으면 그 글자에 링크를 건다

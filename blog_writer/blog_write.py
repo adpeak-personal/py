@@ -901,6 +901,7 @@ def write_post(
     ⚠️ **발행은 누르지 않는다.** 그건 `publish` 가 한다.
     걸지 못한 링크는 `missed` 에 담는다 — 빠진 채로 발행하지 않게 부르는 쪽이 본다.
     `blocks` 는 `[("text", "글"), ("image", "01"), ("link", ("글자", "주소")), ...]`, `images` 는 이름 → 파일 경로.
+    `blank` 는 **빈 줄 하나**다 — 앞 블록이 이미 엔터를 쳤으므로 여기서 한 번 더 치면 한 줄 뜬다.
     """
     human.focus_window(page)
     _dismiss(page, frame, log, wait=3)  # 쓰기 직전에 한 번 더 — 덮고 있으면 다 막힌다
@@ -925,6 +926,8 @@ def write_post(
                 return False
             _center(page, frame, log)
             _key(page, "Enter")  # 옛 프로그램도 한 줄 적고 엔터를 쳤다
+        elif kind == "blank":
+            _key(page, "Enter")  # 앞 블록의 엔터에 한 번 더 — 그래야 빈 줄이 생긴다
         elif kind == "image":
             path = images.get(value)
             if path is None:

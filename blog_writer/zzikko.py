@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import requests
 
-from config import Account, Profile, Settings
+if __package__:
+    from .config import Account, Profile, Settings
+else:
+    from config import Account, Profile, Settings
 
 
 class ZzikkoError(RuntimeError):
@@ -33,8 +36,9 @@ class Zzikko:
             f"{self.base}/auth/login",
             json={"email": self.settings.admin_email, "password": self.settings.admin_password},
             timeout=20,
+            allow_redirects=False,
         )
-        if not res.ok:
+        if res.status_code != 200:
             raise ZzikkoError(f"찍고 로그인 실패({res.status_code}): {self._message(res)}")
         me = res.json()
         if me.get("role") != "운영진":
