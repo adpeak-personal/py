@@ -44,12 +44,15 @@ def document_key(url):
     return host, path, urlencode(sorted(query.items()), doseq=True)
 
 
-def confirm_browser(device, *, log_ip, stop_event):
+def confirm_browser(device, *, log_ip, stop_event, tether=None):
     import pyautogui as pg
 
     if stop_event.is_set():
         raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
     message = log_ip(device)
+
+    tether.say(f"흠~~~~~~~~~~~~~~~~~~ 보자보자보야야야야")
+
     pg.alert(f"{message}\n\n확인을 누르면 {device} Chrome을 실행합니다.",
              title=f"네이버 순위 검사 · {device} 실행 전")
     if stop_event.is_set():
@@ -57,7 +60,7 @@ def confirm_browser(device, *, log_ip, stop_event):
 
 def pause_at_search_entry(device):
     import pyautogui as pg
-
+    
     pg.alert("잠깐 대기!", title=f"네이버 순위 검사 · {device}")
 
 
