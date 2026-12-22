@@ -6,8 +6,9 @@ import os
 import time
 import re
 import sys
+import socket
 from functools import partial
-from threading import Event
+from threading import Event, Thread
 from urllib.parse import urljoin, parse_qs, unquote, urlencode, urlsplit
 
 import requests
@@ -200,11 +201,11 @@ class AccessLimited(Exception):
     pass
 
 
-def search(launch_browser, keyword, url, profile, tether=None, log_ip=None):
+def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일")):
     target = document_key(url if "://" in url else "https://" + url)
     rows = []
     retried = False
-    for device in ("PC", "모바일"):
+    for device in devices:
         if rows:
             time.sleep(DEVICE_GAP_SECONDS)
         while True:
@@ -226,48 +227,101 @@ def api(session, base, path, payload, login=None):
     if response.status_code == 401 and login:
         login()
         response = session.post(url, json=payload, timeout=20, allow_redirects=False)
+    if response.status_code == 404 and path.startswith("/runner/v2/"):
+        raise ZzikkoError("기기별 배정 API가 없습니다. 서버 주소와 배포 버전을 확인하세요.")
     if response.status_code != 200:
         raise ZzikkoError(f"순위 검사 서버 요청 실패 ({response.status_code})")
     return response.json()
 
 
+def heartbeat(base, session, job, done, lost, say):
+    # A separate session avoids sharing mutable requests state across threads.
+    with requests.Session() as client:
+        client.headers.update(session.headers)
+        client.cookies.update(session.cookies)
+        while not done.wait(30):
+            try:
+                response = api(client, base, f"/runner/v2/{job['id']}/heartbeat", {"token": job["token"]})
+                if not response["ok"]:
+                    lost.set()
+                    say("작업 점유가 만료되었습니다. 이전 결과는 저장하지 않습니다.")
+                    return
+            except (requests.RequestException, ZzikkoError, ValueError) as error:
+                say(f"연결 확인 실패 · {type(error).__name__} · 30초 후 재확인")
+
+
+def run_task(launch_browser, base, session, job, stop, say, tether, log_ip):
+    done, lost = Event(), Event()
+    thread = Thread(target=heartbeat, args=(base, session, job, done, lost, say), daemon=True)
+    thread.start()
+
+    def before_launch(device):
+        if lost.is_set() or stop.is_set():
+            raise RuntimeError("작업 취소")
+        if log_ip:
+            log_ip(device)
+        if lost.is_set() or stop.is_set():
+            raise RuntimeError("작업 취소")
+
+    limited = False
+    try:
+        try:
+            if tether:
+                tether.renew()
+            report = search(launch_browser, job["keyword"], job["url"], job.get("mobileProfile"),
+                            tether, before_launch, devices=(job["device"],))
+        except AccessLimited as error:
+            limited = True
+            report = {"error": str(error)[:200], "rows": []}
+        except (RuntimeError, BrowserError, OSError) as error:
+            report = {"error": str(error)[:200] or type(error).__name__, "rows": []}
+        if lost.is_set():
+            raise ZzikkoError("점유 만료로 검사를 중지합니다.")
+        return {"token": job["token"], "report": report, "limited": limited,
+                "cancelled": not limited and stop.is_set() and bool(report["error"])}
+    finally:
+        done.set()
+        thread.join(timeout=1)
+
+
 def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, tether=None, max_jobs=None, log_ip=None):
     stop = stop if stop is not None else Event()
-    previous_mobile = None
+    worker = (os.getenv("ZZIKKO_RANK_WORKER") or socket.gethostname()).strip()[:80] or "worker"
+    claim = {"worker": worker}
+    if device:
+        claim["deviceName"] = device
     completed = 0
+    waiting = False
     while not stop.is_set():
-        claim = {"deviceName": device} if device else {"rotateMobile": True}
-        if not device and previous_mobile:
-            claim["previousMobileProfile"] = previous_mobile
-        job = api(session, base, "/runner/claim", claim, login)["item"]
+        response = api(session, base, "/runner/v2/claim", claim, login)
+        if response.get("paused"):
+            say(f"전체 배정 중지 · {response['paused']} · 관리자에서 확인 후 재개하세요.")
+            return
+        job = response["item"]
         if job:
-            say(f"검사 중 #{job['id']} · {job['keyword']}")
-            profile = job["mobileProfile"]
-            previous_mobile = profile["name"]
-            try:
-                if tether:
-                    tether.renew()
-                report = search(launch_browser, job["keyword"], job["url"], profile, tether, log_ip)
-            except (RuntimeError, AccessLimited) as error:
-                report = {"error": str(error)[:200], "rows": []}
-            api(session, base, f"/runner/{job['id']}/result", {
-                "token": job["token"],
-                "report": report,
-            }, login)
-            if report["error"]:
+            waiting = False
+            say(f"라운드 {job['round']} · #{job['id']} · {job['keyword']} · {job['device']} 검사 중")
+            payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip)
+            api(session, base, f"/runner/v2/{job['id']}/result", payload, login)
+            report = payload["report"]
+            if payload["limited"] or payload["cancelled"]:
                 say(report["error"])
                 return
-            for row in report["rows"]:
-                message = row["error"] or (f"{row['page']}쪽 {row['position']}위" if row["position"] else f"{row['page']}쪽까지 미발견")
-                say(f"{row['device']} · {message}")
-            say(f"검사 저장 완료 #{job['id']}")
+            row = report["rows"][0] if report["rows"] else {}
+            error = report["error"] or row.get("error")
+            if error:
+                say(f"검사 실패 #{job['id']} · {error}")
+            else:
+                message = f"{row['page']}쪽 {row['position']}위" if row["position"] else f"{row['page']}쪽까지 미발견"
+                say(f"{row['device']} · {message} · 검사 저장 완료 #{job['id']}")
             completed += 1
             if max_jobs is not None and completed >= max_jobs:
-                say(f"{completed}건 저장 후 중지합니다.")
+                say(f"{completed}건 처리 후 중지합니다.")
                 return
+        elif not waiting:
+            say("현재 배정 가능한 검사가 없습니다." + ("" if once else " 10초마다 재확인합니다."))
+            waiting = True
         if once or stop.wait(JOB_GAP_SECONDS if job else 10):
-            if once and not job:
-                say("현재 대기 중인 검사 작업이 없습니다.")
             return
 
 

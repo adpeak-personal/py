@@ -41,7 +41,7 @@ class RankWindow:
         ttk.Label(controls, textvariable=self.status).pack(side="right")
 
         self.use_tether = tk.BooleanVar(value=False)
-        self.tether_box = ttk.Checkbutton(content, text="IP 변경 · 갤럭시 USB 테더링 (키워드마다)", variable=self.use_tether)
+        self.tether_box = ttk.Checkbutton(content, text="IP 변경 · 갤럭시 USB 테더링 (배정 작업마다)", variable=self.use_tether)
         self.tether_box.pack(anchor="w", pady=(0, 8))
         self.log = scrolledtext.ScrolledText(content, height=10, wrap="word", state="disabled")
         self.log.pack(fill="both", expand=True)
@@ -52,7 +52,7 @@ class RankWindow:
             return
         tether = self.use_tether.get()
         if tether and not messagebox.askokcancel("USB 테더링 확인",
-                "키워드마다 비행기 모드를 켰다 끕니다. 통화와 PC 인터넷, 원격 접속이 끊길 수 있습니다.\n"
+                "배정 작업마다 비행기 모드를 켰다 끕니다. 통화와 PC 인터넷, 원격 접속이 끊길 수 있습니다.\n"
                 "api.ipify.org로 공인 IPv4를 확인합니다. USB 연결을 유지하세요. 계속할까요?"):
             return
         self.tether_box.configure(state="disabled")
