@@ -27,3 +27,6 @@ Zp.8a(BD{eSmEiiw.pub
 
 # gnu_backlink_auto 가 작업 PC 를 구분하려고 읽는 값 (새 gnu_back 은 GNU_BACK_PC_ID 환경변수)
 yong-prev/gnu_backlink_auto/id.txt
+
+# Local rank worker credentials
+/settings.json
