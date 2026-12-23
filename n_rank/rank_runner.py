@@ -9,6 +9,7 @@ import time
 import re
 import sys
 import socket
+from uuid import uuid4
 from functools import partial
 from threading import Event, Thread
 from urllib.parse import urljoin, parse_qs, unquote, urlencode, urlsplit
@@ -312,6 +313,27 @@ def api(session, base, path, payload, login=None):
     return response.json()
 
 
+def retry_rank_request(session, base, path, payload, login, *, stage, say, stop=None):
+    say(stage)
+    for attempt, delay in enumerate((2, 4, None), start=1):
+        try:
+            return api(session, base, path, payload, login)
+        except requests.exceptions.Timeout as error:
+            if delay is None:
+                raise ZzikkoError(f"{stage} · 세 번 모두 응답 시간 초과") from error
+            say(f"{stage} · 응답 시간 초과 ({attempt}/3) · {delay}초 후 재시도")
+            if stop is None:
+                time.sleep(delay)
+            elif stop.wait(delay):
+                return None
+
+
+def request_next_job(session, base, claim, login, say, stop):
+    request = dict(claim, requestId=str(uuid4()))
+    return retry_rank_request(session, base, "/runner/v2/claim", request, login,
+                              stage="다음 작업 받는 중", say=say, stop=stop)
+
+
 # 검사 중 30초마다 서버에 연결 상태를 알려 작업 점유를 연장하고 만료 여부를 확인
 def heartbeat(base, session, job, done, lost, say):
     # A separate session avoids sharing mutable requests state across threads.
@@ -375,7 +397,9 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
     completed = 0
     waiting = False
     while not stop.is_set():
-        response = api(session, base, "/runner/v2/claim", claim, login)
+        response = request_next_job(session, base, claim, login, say, stop)
+        if response is None:
+            return
         if response.get("paused"):
             say(f"전체 배정 중지 · {response['paused']} · 관리자에서 확인 후 재개하세요.")
             return
@@ -393,7 +417,8 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
                 for index in range(limit):
                     say(f"[{index + 1}/{limit}] 라운드 {job['round']} · #{job['id']} · {job['keyword']} · {job['device']} 검사 중")
                     payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batch)
-                    api(session, base, f"/runner/v2/{job['id']}/result", payload, login)
+                    retry_rank_request(session, base, f"/runner/v2/{job['id']}/result", payload, login,
+                                       stage=f"결과 저장 중 #{job['id']}", say=say)
                     report = payload["report"]
                     if payload["limited"] or payload["cancelled"]:
                         say(report["error"])
@@ -413,7 +438,9 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
                         break
                     if stop.wait(JOB_GAP_SECONDS):
                         return
-                    response = api(session, base, "/runner/v2/claim", follow, login)
+                    response = request_next_job(session, base, follow, login, say, stop)
+                    if response is None:
+                        return
                     if response.get("paused"):
                         say(f"전체 배정 중지 · {response['paused']}")
                         return
