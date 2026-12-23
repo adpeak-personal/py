@@ -315,17 +315,18 @@ def api(session, base, path, payload, login=None):
 
 def retry_rank_request(session, base, path, payload, login, *, stage, say, stop=None):
     say(stage)
-    for attempt, delay in enumerate((2, 4, None), start=1):
+    attempt, delay = 1, 2
+    while True:
         try:
             return api(session, base, path, payload, login)
-        except requests.exceptions.Timeout as error:
-            if delay is None:
-                raise ZzikkoError(f"{stage} · 세 번 모두 응답 시간 초과") from error
-            say(f"{stage} · 응답 시간 초과 ({attempt}/3) · {delay}초 후 재시도")
+        except requests.exceptions.Timeout:
+            say(f"{stage} · 응답 시간 초과 {attempt}회 · {delay}초 후 재시도")
             if stop is None:
                 time.sleep(delay)
             elif stop.wait(delay):
                 return None
+            attempt += 1
+            delay = min(delay * 2, 10)
 
 
 def request_next_job(session, base, claim, login, say, stop):
@@ -417,8 +418,11 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
                 for index in range(limit):
                     say(f"[{index + 1}/{limit}] 라운드 {job['round']} · #{job['id']} · {job['keyword']} · {job['device']} 검사 중")
                     payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batch)
-                    retry_rank_request(session, base, f"/runner/v2/{job['id']}/result", payload, login,
-                                       stage=f"결과 저장 중 #{job['id']}", say=say)
+                    saved = retry_rank_request(session, base, f"/runner/v2/{job['id']}/result", payload, login,
+                                               stage=f"결과 저장 중 #{job['id']}", say=say, stop=stop)
+                    if saved is None:
+                        say(f"결과 저장 확인 중지 #{job['id']} · 서버 저장 여부를 확인하지 못했습니다.")
+                        return
                     report = payload["report"]
                     if payload["limited"] or payload["cancelled"]:
                         say(report["error"])
