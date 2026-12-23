@@ -13,7 +13,7 @@ from urllib.parse import urljoin, parse_qs, unquote, urlencode, urlsplit
 
 import requests
 
-from playwright.sync_api import Error as BrowserError, sync_playwright
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 from rank_client import Settings, Zzikko, ZzikkoError
 
@@ -29,6 +29,7 @@ RESULT_LINKS = (
 )
 
 
+# 등록한 URL과 검색 결과 링크가 같은 문서인지 비교할 수 있도록 주소를 정리
 def document_key(url):
     parts = urlsplit(url)
     host = re.sub(r"^(www\.|m\.)", "", parts.hostname or "")
@@ -45,6 +46,7 @@ def document_key(url):
     return host, path, urlencode(sorted(query.items()), doseq=True)
 
 
+# 크롬 실행 전에 현재 공인 IP를 로그와 팝업에 표시하고 사용자 확인을 기다림
 def confirm_browser(device, *, log_ip, stop_event, tether=None):
     import pyautogui as pg
 
@@ -61,6 +63,7 @@ def confirm_browser(device, *, log_ip, stop_event, tether=None):
         raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
 
 
+# 선택한 모바일 기기의 화면 크기에 맞춰 크롬 창을 열고 표시 영역을 설정
 def mobile_window(context, profile):
     # A Chrome popup can be narrower than a normal tabbed browser window.
     width, height = int(profile["width"]), int(profile["height"])
@@ -80,9 +83,11 @@ def mobile_window(context, profile):
     return page
 
 
+# 검색 결과 하단에서 다음 페이지로 이동하고 더 이상 페이지가 없으면 False를 반환
 def go_next(page, host, number):
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
     page.wait_for_timeout(450)
+    # 링크가 현재 검색 사이트의 지정된 페이지 번호를 가리키는지 확인
     def matches(url):
         u = urlsplit(url)
         return (u.scheme == "https" and u.hostname == host and u.path == "/search.naver"
@@ -118,6 +123,26 @@ def go_next(page, host, number):
     return False
 
 
+# 네이버 메인 접속시 12초 대기 하면서 인터넷 접속이 정상인지 체크
+def open_home(page, device, timeout_ms):
+    mobile = device == "모바일"
+    home = "https://m.naver.com/" if mobile else "https://www.naver.com/"
+    deadline = time.monotonic() + timeout_ms / 1000
+    main = page.goto(home, wait_until="domcontentloaded", timeout=timeout_ms)
+    if main and main.status in (403, 429):
+        raise AccessLimited("네이버 메인 접근 제한으로 중지합니다.")
+    if not main or not main.ok:
+        raise RuntimeError("네이버 메인 페이지를 열지 못했습니다.")
+    if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.evaluate("document.body?.innerText.slice(0, 500) || ''")):
+        raise AccessLimited("네이버 확인 화면이 표시돼 중지합니다.")
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        raise BrowserTimeout("네이버 메인 로딩 시간 초과")
+    selector = "#MM_SEARCH_FAKE:visible, #query:visible" if mobile else "#query:visible"
+    page.locator(selector).first.wait_for(state="visible", timeout=remaining)
+
+
+# PC 또는 모바일 한 기기에서 키워드를 검색하고 대상 URL의 페이지와 순위를 기록
 def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None):
     options = {"locale": "ko-KR"}
     host = "search.naver.com"
@@ -141,19 +166,19 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
             page = mobile_window(context, profile) if device == "모바일" else context.new_page()
             stage = "네이버 메인 열기"
             page.set_default_timeout(8000)
-            home = "https://m.naver.com/" if device == "모바일" else "https://www.naver.com/"
-            main = page.goto(home, wait_until="domcontentloaded", timeout=20000)
-            if main and main.status in (403, 429):
-                raise AccessLimited("네이버 메인 접근 제한으로 중지합니다.")
-            if not main or not main.ok:
-                raise RuntimeError("네이버 메인 페이지를 열지 못했습니다.")
+            try:
+                open_home(page, device, 12000 if tether else 20000)
+            except BrowserTimeout as error:
+                if tether:
+                    raise SlowLoad() from error
+                raise RuntimeError("네이버 메인 검색창 준비 시간 20초 초과") from error
             stage = "검색 전 대기"
             page.wait_for_timeout(PRE_SEARCH_MS)
             if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
                 raise AccessLimited("네이버 확인 화면이 표시돼 중지합니다.")
             stage = "첫 페이지 열기"
             url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
-            response = page.goto(url, wait_until="domcontentloaded", timeout=12000 if tether else 20000)
+            response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
             if response and response.status in (403, 429):
                 raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
             if not response or response.status >= 400:
@@ -185,8 +210,6 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
                 if not go_next(page, host, number + 1):
                     break
     except BrowserError as error:
-        if tether and stage == "첫 페이지 열기" and type(error).__name__ == "TimeoutError":
-            raise SlowLoad() from error
         report["error"] = f"{device} {stage} 실패 ({type(error).__name__})"
     except RuntimeError as error:
         report["error"] = str(error)
@@ -201,6 +224,7 @@ class AccessLimited(Exception):
     pass
 
 
+# 지정된 기기별로 순위를 검사하고 메인 로딩이 지연되면 검사당 한 번만 재시도
 def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일")):
     target = document_key(url if "://" in url else "https://" + url)
     rows = []
@@ -214,13 +238,14 @@ def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, d
                 break
             except SlowLoad:
                 if retried:
-                    raise RuntimeError("첫 페이지 연결이 계속 느려 중지합니다.")
+                    raise RuntimeError("네이버 메인 검색창이 재시도 후에도 12초 안에 표시되지 않았습니다.")
                 retried = True
-                tether.say("첫 페이지 12초 초과. Chrome 종료 후 한 번 재연결합니다.")
+                tether.say("네이버 메인 검색창 준비 12초 초과. Chrome 종료 후 한 번 재연결합니다.")
                 tether.renew()
     return {"error": "", "rows": rows}
 
 
+# 찍고 순위 관리 서버에 요청을 보내고 인증이 만료되면 재로그인 후 한 번 더 요청
 def api(session, base, path, payload, login=None):
     url = f"{base.rstrip('/')}/api/v1/admin/rank{path}"
     response = session.post(url, json=payload, timeout=20, allow_redirects=False)
@@ -234,6 +259,7 @@ def api(session, base, path, payload, login=None):
     return response.json()
 
 
+# 검사 중 30초마다 서버에 연결 상태를 알려 작업 점유를 연장하고 만료 여부를 확인
 def heartbeat(base, session, job, done, lost, say):
     # A separate session avoids sharing mutable requests state across threads.
     with requests.Session() as client:
@@ -250,11 +276,13 @@ def heartbeat(base, session, job, done, lost, say):
                 say(f"연결 확인 실패 · {type(error).__name__} · 30초 후 재확인")
 
 
+# 배정받은 작업 한 건을 실행하면서 연결을 유지하고 서버에 보낼 결과를 구성
 def run_task(launch_browser, base, session, job, stop, say, tether, log_ip):
     done, lost = Event(), Event()
     thread = Thread(target=heartbeat, args=(base, session, job, done, lost, say), daemon=True)
     thread.start()
 
+    # 브라우저 실행 전 확인 절차의 앞뒤로 중지 요청이나 작업 만료 여부를 확인
     def before_launch(device):
         if lost.is_set() or stop.is_set():
             raise RuntimeError("작업 취소")
@@ -284,6 +312,7 @@ def run_task(launch_browser, base, session, job, stop, say, tether, log_ip):
         thread.join(timeout=1)
 
 
+# 서버에서 작업을 받아 검사하고 결과를 저장한 뒤 다음 작업을 기다리는 과정 반복
 def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, tether=None, max_jobs=None, log_ip=None):
     stop = stop if stop is not None else Event()
     worker = (os.getenv("ZZIKKO_RANK_WORKER") or socket.gethostname()).strip()[:80] or "worker"
@@ -325,6 +354,7 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
             return
 
 
+# 명령줄 옵션을 읽고 단건 검색 또는 서버 작업 대기 모드로 실행
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keyword")
