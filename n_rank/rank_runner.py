@@ -1,6 +1,8 @@
 """Check public Naver search pages or process the zzikko admin queue."""
 
 import argparse
+import random
+from contextlib import ExitStack, nullcontext
 import json
 import os
 import time
@@ -142,8 +144,13 @@ def open_home(page, device, timeout_ms):
     page.locator(selector).first.wait_for(state="visible", timeout=remaining)
 
 
+# 같은 기기와 라운드에서만 열린 페이지를 재사용하고, 묶음 종료 시 한꺼번에 닫음
+class BrowserBatch(ExitStack):
+    page = None
+
+
 # PC 또는 모바일 한 기기에서 키워드를 검색하고 대상 URL의 페이지와 순위를 기록
-def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None):
+def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None, *, batch):
     options = {"locale": "ko-KR"}
     host = "search.naver.com"
     if device == "모바일":
@@ -159,10 +166,12 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
     launch_options = {}
     if device == "모바일":
         launch_options["args"] = [f"--window-size={int(profile['width'])},{int(profile['height'])}"]
-    if log_ip:
+    if batch.page is None and log_ip:
         log_ip(device)
     try:
-        with launch_browser(**launch_options) as browser, browser.new_context(**options) as context:
+        if batch.page is None:
+            browser = batch.enter_context(launch_browser(**launch_options))
+            context = batch.enter_context(browser.new_context(**options))
             page = mobile_window(context, profile) if device == "모바일" else context.new_page()
             stage = "네이버 메인 열기"
             page.set_default_timeout(8000)
@@ -170,45 +179,48 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
                 open_home(page, device, 12000 if tether else 20000)
             except BrowserTimeout as error:
                 if tether:
+                    batch.close()
                     raise SlowLoad() from error
                 raise RuntimeError("네이버 메인 검색창 준비 시간 20초 초과") from error
             stage = "검색 전 대기"
             page.wait_for_timeout(PRE_SEARCH_MS)
             if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
                 raise AccessLimited("네이버 확인 화면이 표시돼 중지합니다.")
-            stage = "첫 페이지 열기"
-            url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
-            response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
-            if response and response.status in (403, 429):
-                raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
-            if not response or response.status >= 400:
-                raise RuntimeError("네이버 검색 페이지를 열지 못했습니다.")
-            if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
-                raise AccessLimited("검색 서비스 확인 화면이 표시돼 중지합니다.")
-            page.wait_for_timeout(FIRST_PAGE_MS)
-            for number in range(1, MAX_PAGES + 1):
-                stage = f"{number}페이지 결과 확인"
-                if number > 1:
-                    page.wait_for_timeout(NEXT_PAGE_MS)
-                visible = page.locator(RESULT_LINKS).filter(visible=True)
-                empty = page.get_by_text(re.compile(r"검색결과가 없습니다|검색 결과가 없습니다")).filter(visible=True)
-                visible.or_(empty).first.wait_for()
-                links = visible.evaluate_all(
-                    "(links) => links.map(a => a.href).filter(url => /^https?:/i.test(url))"
-                )
-                documents = dict.fromkeys(document_key(link) for link in links)
-                report.update(page=number, count=len(documents))
-                for position, key in enumerate(documents, 1):
-                    if key[0] == target[0] and (not target[1] or key[1] == target[1]) and (
-                        not target[2] or key[2] == target[2]
-                    ):
-                        report.update(position=position, link=page.url)
-                        return report
-                if number == MAX_PAGES or not documents:
-                    break
-                stage = f"{number + 1}페이지 이동"
-                if not go_next(page, host, number + 1):
-                    break
+            batch.page = page
+        page = batch.page
+        stage = "첫 페이지 열기"
+        url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
+        response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        if response and response.status in (403, 429):
+            raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
+        if not response or response.status >= 400:
+            raise RuntimeError("네이버 검색 페이지를 열지 못했습니다.")
+        if re.search(r"자동입력방지|비정상적인 접근|비정상적인 검색", page.locator("body").inner_text()[:500]):
+            raise AccessLimited("검색 서비스 확인 화면이 표시돼 중지합니다.")
+        page.wait_for_timeout(FIRST_PAGE_MS)
+        for number in range(1, MAX_PAGES + 1):
+            stage = f"{number}페이지 결과 확인"
+            if number > 1:
+                page.wait_for_timeout(NEXT_PAGE_MS)
+            visible = page.locator(RESULT_LINKS).filter(visible=True)
+            empty = page.get_by_text(re.compile(r"검색결과가 없습니다|검색 결과가 없습니다")).filter(visible=True)
+            visible.or_(empty).first.wait_for()
+            links = visible.evaluate_all(
+                "(links) => links.map(a => a.href).filter(url => /^https?:/i.test(url))"
+            )
+            documents = dict.fromkeys(document_key(link) for link in links)
+            report.update(page=number, count=len(documents))
+            for position, key in enumerate(documents, 1):
+                if key[0] == target[0] and (not target[1] or key[1] == target[1]) and (
+                    not target[2] or key[2] == target[2]
+                ):
+                    report.update(position=position, link=page.url)
+                    return report
+            if number == MAX_PAGES or not documents:
+                break
+            stage = f"{number + 1}페이지 이동"
+            if not go_next(page, host, number + 1):
+                break
     except BrowserError as error:
         report["error"] = f"{device} {stage} 실패 ({type(error).__name__})"
     except RuntimeError as error:
@@ -225,7 +237,7 @@ class AccessLimited(Exception):
 
 
 # 지정된 기기별로 순위를 검사하고 메인 로딩이 지연되면 검사당 한 번만 재시도
-def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일")):
+def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일"), batch=None):
     target = document_key(url if "://" in url else "https://" + url)
     rows = []
     retried = False
@@ -234,7 +246,9 @@ def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, d
             time.sleep(DEVICE_GAP_SECONDS)
         while True:
             try:
-                rows.append(search_device(launch_browser, keyword, target, device, profile, tether, log_ip))
+                with (nullcontext(batch) if batch is not None else BrowserBatch()) as current:
+                    rows.append(search_device(launch_browser, keyword, target, device, profile,
+                                              tether, log_ip, batch=current))
                 break
             except SlowLoad:
                 if retried:
@@ -277,7 +291,7 @@ def heartbeat(base, session, job, done, lost, say):
 
 
 # 배정받은 작업 한 건을 실행하면서 연결을 유지하고 서버에 보낼 결과를 구성
-def run_task(launch_browser, base, session, job, stop, say, tether, log_ip):
+def run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batch):
     done, lost = Event(), Event()
     thread = Thread(target=heartbeat, args=(base, session, job, done, lost, say), daemon=True)
     thread.start()
@@ -294,10 +308,10 @@ def run_task(launch_browser, base, session, job, stop, say, tether, log_ip):
     limited = False
     try:
         try:
-            if tether:
+            if tether and batch.page is None:
                 tether.renew()
             report = search(launch_browser, job["keyword"], job["url"], job.get("mobileProfile"),
-                            tether, before_launch, devices=(job["device"],))
+                            tether, before_launch, devices=(job["device"],), batch=batch)
         except AccessLimited as error:
             limited = True
             report = {"error": str(error)[:200], "rows": []}
@@ -313,7 +327,7 @@ def run_task(launch_browser, base, session, job, stop, say, tether, log_ip):
 
 
 # 서버에서 작업을 받아 검사하고 결과를 저장한 뒤 다음 작업을 기다리는 과정 반복
-def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, tether=None, max_jobs=None, log_ip=None):
+def watch_queue(launch_browser, base, session, device, login=None, *, once=False, stop=None, say=print, tether=None, max_jobs=None, log_ip=None, batch_limits=(1, 1)):
     stop = stop if stop is not None else Event()
     worker = (os.getenv("ZZIKKO_RANK_WORKER") or socket.gethostname()).strip()[:80] or "worker"
     claim = {"worker": worker}
@@ -329,24 +343,48 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
         job = response["item"]
         if job:
             waiting = False
-            say(f"라운드 {job['round']} · #{job['id']} · {job['keyword']} · {job['device']} 검사 중")
-            payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip)
-            api(session, base, f"/runner/v2/{job['id']}/result", payload, login)
-            report = payload["report"]
-            if payload["limited"] or payload["cancelled"]:
-                say(report["error"])
-                return
-            row = report["rows"][0] if report["rows"] else {}
-            error = report["error"] or row.get("error")
-            if error:
-                say(f"검사 실패 #{job['id']} · {error}")
-            else:
-                message = f"{row['page']}쪽 {row['position']}위" if row["position"] else f"{row['page']}쪽까지 미발견"
-                say(f"{row['device']} · {message} · 검사 저장 완료 #{job['id']}")
-            completed += 1
-            if max_jobs is not None and completed >= max_jobs:
-                say(f"{completed}건 처리 후 중지합니다.")
-                return
+            limit = 1 if once else random.randint(*batch_limits)
+            if not response.get("supportsBatch") and batch_limits[1] > 1:
+                say("서버가 묶음 검사를 지원하지 않아 한 건씩 검사합니다.")
+                limit = 1
+            follow = dict(claim, continuation={"device": job["device"], "round": job["round"]})
+            if job["device"] == "모바일":
+                follow["deviceName"] = job["mobileProfile"]["name"]
+            with BrowserBatch() as batch:
+                for index in range(limit):
+                    say(f"[{index + 1}/{limit}] 라운드 {job['round']} · #{job['id']} · {job['keyword']} · {job['device']} 검사 중")
+                    payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batch)
+                    api(session, base, f"/runner/v2/{job['id']}/result", payload, login)
+                    report = payload["report"]
+                    if payload["limited"] or payload["cancelled"]:
+                        say(report["error"])
+                        return
+                    row = report["rows"][0] if report["rows"] else {}
+                    error = report["error"] or row.get("error")
+                    if error:
+                        say(f"검사 실패 #{job['id']} · {error}")
+                    else:
+                        message = f"{row['page']}쪽 {row['position']}위" if row["position"] else f"{row['page']}쪽까지 미발견"
+                        say(f"{row['device']} · {message} · 검사 저장 완료 #{job['id']}")
+                    completed += 1
+                    if max_jobs is not None and completed >= max_jobs:
+                        say(f"{completed}건 처리 후 중지합니다.")
+                        return
+                    if error or index + 1 == limit:
+                        break
+                    if stop.wait(JOB_GAP_SECONDS):
+                        return
+                    response = api(session, base, "/runner/v2/claim", follow, login)
+                    if response.get("paused"):
+                        say(f"전체 배정 중지 · {response['paused']}")
+                        return
+                    job = response["item"]
+                    if not job:
+                        say(f"같은 기기에서 배정 가능한 작업이 없어 {index + 1}건으로 마칩니다.")
+                        break
+            if not job:
+                # 마지막 저장 뒤 이미 5초를 기다렸으므로 새 묶음은 바로 요청
+                continue
         elif not waiting:
             say("현재 배정 가능한 검사가 없습니다." + ("" if once else " 10초마다 재확인합니다."))
             waiting = True
