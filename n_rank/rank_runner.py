@@ -18,6 +18,7 @@ import requests
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 from rank_client import Settings, Zzikko, ZzikkoError
+from rank_link import LABELS, check_link
 
 MAX_PAGES = 9
 PRE_SEARCH_MS = 10000
@@ -230,16 +231,29 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
             visible = page.locator(RESULT_LINKS).filter(visible=True)
             empty = page.get_by_text(re.compile(r"검색결과가 없습니다|검색 결과가 없습니다")).filter(visible=True)
             visible.or_(empty).first.wait_for()
-            links = visible.evaluate_all(
-                "(links) => links.map(a => a.href).filter(url => /^https?:/i.test(url))"
-            )
-            documents = dict.fromkeys(document_key(link) for link in links)
+            links = visible.evaluate_all("(links) => links.map(a => a.href)")
+            documents = {}
+            for index, href in enumerate(links):
+                if href.startswith(("https://", "http://")):
+                    documents.setdefault(document_key(href), (index, href))
             report.update(page=number, count=len(documents))
             for position, key in enumerate(documents, 1):
                 if key[0] == target[0] and (not target[1] or key[1] == target[1]) and (
                     not target[2] or key[2] == target[2]
                 ):
                     report.update(position=position, link=page.url)
+                    index, href = documents[key]
+                    # 링크 확인 오류로 이미 찾은 순위가 실패 처리되지 않도록 분리
+                    try:
+                        check = check_link(page, visible.nth(index), href, document_key)
+                    except Exception as error:
+                        say(f"링크 확인 오류 · {type(error).__name__}")
+                        check = {"status": "unknown"}
+                    # 복귀하지 못한 탭에 다음 검색어를 입력하지 않도록 묶음을 종료
+                    if page.is_closed() or page.url != report["link"]:
+                        batch.page = None
+                    report["linkCheck"] = check
+                    say(f"{device} 링크 · {LABELS[check['status']]}")
                     return report
             if number == MAX_PAGES or not documents:
                 break
@@ -395,7 +409,7 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
                     if max_jobs is not None and completed >= max_jobs:
                         say(f"{completed}건 처리 후 중지합니다.")
                         return
-                    if error or index + 1 == limit:
+                    if error or batch.page is None or index + 1 == limit:
                         break
                     if stop.wait(JOB_GAP_SECONDS):
                         return
