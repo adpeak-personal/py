@@ -32,6 +32,113 @@ RESULT_LINKS = (
     'a.link_tit, a.title_link, a.total_tit, a[data-nlog-area$=".tit"]'
 )
 
+"""Small browser actions shared with n_rank."""
+
+import json
+
+import random
+import re
+from urllib.parse import urlsplit
+
+import pyautogui as pg
+
+from scroll_chk import scroll_from_center
+
+
+def click_search_result_and_back(page, seconds=10, *, timeout_ms=15000):
+    """Open one organic search result, scroll it, and restore the search tab."""
+    results_url = page.url
+    origin = urlsplit(results_url)
+    if origin.scheme != "https" or origin.hostname not in {"search.naver.com", "m.search.naver.com"} or origin.path != "/search.naver":
+        raise ValueError("네이버 검색 결과 페이지를 먼저 열어 주세요.")
+
+    results = page.locator(
+        'a[data-heatmap-target=".link"]:not(:has(.sds-comps-text-type-body1)):visible, '
+        'a.link_tit:visible, a.title_link:visible, a.total_tit:visible'
+    )
+    results.first.wait_for(state="visible", timeout=timeout_ms)
+    for href, attribute in results.evaluate_all("(links) => links.map(link => [link.href, link.getAttribute('href')])"):
+        target = urlsplit(href)
+        host = target.hostname or ""
+        excluded = ("map.naver.com", "place.naver.com", "naver.me", "veta.naver.com", "adcr.naver.com")
+        if target.scheme == "https" and host and host != origin.hostname and not any(
+            host == domain or host.endswith("." + domain) for domain in excluded
+        ):
+            break
+    else:
+        raise RuntimeError("이동할 수 있는 지도 이외의 검색 결과를 찾지 못했습니다.")
+
+    link = results.and_(page.locator(f"a[href={json.dumps(attribute)}]")).first
+    link.evaluate("element => element.target = '_self'", timeout=timeout_ms)
+    try:
+        link.click(timeout=timeout_ms)
+        page.wait_for_url(lambda url: url != results_url, wait_until="domcontentloaded", timeout=timeout_ms)
+        visited = page.url
+        scroll_from_center(page, seconds)
+        return visited
+    finally:
+        if page.url != results_url:
+            page.go_back(wait_until="domcontentloaded", timeout=timeout_ms)
+            if page.url != results_url:
+                page.goto(results_url, wait_until="domcontentloaded", timeout=timeout_ms)
+
+
+
+
+def click_news_and_back(page, *, timeout_ms=15000):
+    """Read three public news articles, then restore the Naver search home."""
+    home = page.url
+    origin = urlsplit(home)
+    if origin.scheme != "https" or origin.hostname not in {"www.naver.com", "m.naver.com"} or origin.path != "/":
+        raise ValueError("네이버 메인 페이지를 먼저 열어 주세요.")
+
+    visited = []
+    try:
+        page.goto("https://news.naver.com/", wait_until="domcontentloaded", timeout=timeout_ms)
+        links = page.locator(
+            'a[href^="https://n.news.naver.com/article/"]:visible, '
+            'a[href^="https://n.news.naver.com/mnews/article/"]:visible'
+        )
+        links.first.wait_for(state="visible", timeout=timeout_ms)
+        article_path = re.compile(r"/(?:mnews/)?article/(\d+/\d+)/?$")
+        visited_ids = set()
+        for _ in range(3):
+            page.wait_for_timeout(random.uniform(3000, 5000))
+            for href, attribute in links.evaluate_all("(links) => links.map(link => [link.href, link.getAttribute('href')])"):
+                article = article_path.fullmatch(urlsplit(href).path)
+                if article and article[1] not in visited_ids:
+                    article_id = article[1]
+                    break
+            else:
+                raise RuntimeError("네이버 뉴스에서 아직 보지 않은 기사를 찾지 못했습니다.")
+            link = links.and_(page.locator(f"a[href={json.dumps(attribute)}]")).first
+            link.evaluate("element => element.target = '_self'", timeout=timeout_ms)
+            link.click(timeout=timeout_ms)
+            page.wait_for_url(
+                lambda url: urlsplit(url).hostname == "n.news.naver.com"
+                and urlsplit(url).path.rstrip("/").endswith(f"/article/{article_id}"),
+                wait_until="domcontentloaded",
+                timeout=timeout_ms,
+            )
+            page.locator("#dic_area").wait_for(state="visible", timeout=timeout_ms)
+            visited_ids.add(article_id)
+            visited.append(page.url)
+
+            scroll_from_center(page, 10)
+            # scroll_from_center(page, [22, 35])
+            if len(visited) < 3:
+                page.go_back(wait_until="domcontentloaded", timeout=timeout_ms)
+                links.first.wait_for(state="visible", timeout=timeout_ms)
+    finally:
+        page.goto(home, wait_until="domcontentloaded", timeout=timeout_ms)
+        page.locator("#query:visible, #MM_SEARCH_FAKE:visible").first.wait_for(state="visible", timeout=timeout_ms)
+    return visited
+
+
+
+
+
+
 
 # 등록한 URL과 검색 결과 링크가 같은 문서인지 비교할 수 있도록 주소를 정리
 def document_key(url):
@@ -61,8 +168,8 @@ def confirm_browser(device, *, log_ip, stop_event, tether=None):
     if tether is not None:
         tether.say(f"흠~~~~~~~~~~~~~~~~~~ 보자보자보야야야야")
 
-    pg.alert(f"{message}\n\n확인을 누르면 {device} Chrome을 실행합니다.",
-             title=f"네이버 순위 검사 · {device} 실행 전")
+    # pg.alert(f"{message}\n\n확인을 누르면 {device} Chrome을 실행합니다.",
+    #          title=f"네이버 순위 검사 · {device} 실행 전")
     if stop_event.is_set():
         raise RuntimeError("중지 요청으로 브라우저 실행을 취소했습니다.")
 
@@ -168,6 +275,9 @@ def submit_keyword(page, keyword, host):
         result = urlsplit(page.url)
         if result.hostname != host or parse_qs(result.query).get("query") != [keyword]:
             raise RuntimeError("요청한 키워드의 검색 결과가 열리지 않았습니다.")
+
+        # pg.alert('검색 결과 제대로 열렸는지 잠깐 체크~~')
+        click_search_result_and_back(page, seconds=10, timeout_ms=8000)
     return response
 
 
@@ -216,7 +326,13 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
             batch.page = page
         page = batch.page
         stage = "검색창 입력 및 첫 페이지 열기"
+
+
         say(f"검색 직전 기기: {device}")
+        click_news_and_back(page, timeout_ms=8000)
+        # pg.alert("기사 돌아보기 부분 잠깐 체크~~~")
+
+
         response = submit_keyword(page, keyword, host)
         if response and response.status in (403, 429):
             raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
@@ -247,6 +363,7 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
                     # 링크 확인 오류로 이미 찾은 순위가 실패 처리되지 않도록 분리
                     try:
                         check = check_link(page, visible.nth(index), href, document_key)
+                        
                     except Exception as error:
                         say(f"링크 확인 오류 · {type(error).__name__}")
                         check = {"status": "unknown"}
@@ -439,6 +556,7 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
                         say(f"{completed}건 처리 후 중지합니다.")
                         return
                     if error or batch.page is None or index + 1 == limit:
+                        time.sleep(3)
                         break
                     if stop.wait(JOB_GAP_SECONDS):
                         return

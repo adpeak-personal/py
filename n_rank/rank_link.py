@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout
 
+import pyautogui as pg
+from scroll_chk import scroll_from_center
 
 LABELS = {
     "ok": "정상", "deleted": "삭제", "private": "비공개", "login": "로그인 필요",
@@ -118,6 +120,8 @@ def check_link(page, anchor, href, document_key, timeout_ms=12000):
                 if state != "unknown":
                     result["status"] = state
                     break
+
+            
             page.wait_for_timeout(200)
         else:
             result["status"] = "unknown" if result.get("httpStatus") else "timeout"
@@ -127,6 +131,9 @@ def check_link(page, anchor, href, document_key, timeout_ms=12000):
         result["status"] = notice(dialogs[-1]) if dialogs else "failed"
         result["status"] = result["status"] or "unknown"
     finally:
+        
+        scroll_from_center(target, seconds=[10, 15])
+        
         for source, event, handler in ((page, "popup", on_popup),
                                        (context, "response", on_response),
                                        (context, "requestfailed", on_failure),
