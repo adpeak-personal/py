@@ -144,6 +144,31 @@ def open_home(page, device, timeout_ms):
     page.locator(selector).first.wait_for(state="visible", timeout=remaining)
 
 
+# 검색창을 열고 기존 검색어를 지운 뒤 새 키워드를 입력해 엔터로 검색
+def submit_keyword(page, keyword, host):
+    page.locator("#MM_SEARCH_FAKE:visible, #query:visible, input[name=query]:visible").first.click()
+    field = page.locator("input[name=query]:visible:not([readonly]), textarea[name=query]:visible").first
+    field.fill("")
+    field.press_sequentially(keyword, delay=150)
+    if field.input_value() != keyword:
+        raise RuntimeError("입력한 검색어가 등록 키워드와 다릅니다.")
+    # 검색창이 닫힐 때 생기는 주소 변경은 무시하고 실제 문서 응답을 기다림
+    def is_result(response):
+        request = response.request
+        return (request.is_navigation_request() and request.frame == page.main_frame
+                and not 300 <= response.status < 400)
+
+    with page.expect_response(is_result, timeout=20000) as navigation:
+        field.press("Enter")
+    response = navigation.value
+    if response.ok:
+        page.wait_for_url(response.url, wait_until="domcontentloaded", timeout=20000)
+        result = urlsplit(page.url)
+        if result.hostname != host or parse_qs(result.query).get("query") != [keyword]:
+            raise RuntimeError("요청한 키워드의 검색 결과가 열리지 않았습니다.")
+    return response
+
+
 # 같은 기기와 라운드에서만 열린 페이지를 재사용하고, 묶음 종료 시 한꺼번에 닫음
 class BrowserBatch(ExitStack):
     page = None
@@ -188,9 +213,8 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
                 raise AccessLimited("네이버 확인 화면이 표시돼 중지합니다.")
             batch.page = page
         page = batch.page
-        stage = "첫 페이지 열기"
-        url = f"https://{host}/search.naver?{urlencode({'query': keyword})}"
-        response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        stage = "검색창 입력 및 첫 페이지 열기"
+        response = submit_keyword(page, keyword, host)
         if response and response.status in (403, 429):
             raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
         if not response or response.status >= 400:
