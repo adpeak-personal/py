@@ -175,7 +175,7 @@ class BrowserBatch(ExitStack):
 
 
 # PC 또는 모바일 한 기기에서 키워드를 검색하고 대상 URL의 페이지와 순위를 기록
-def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None, *, batch):
+def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None, *, batch, say=print):
     options = {"locale": "ko-KR"}
     host = "search.naver.com"
     if device == "모바일":
@@ -214,6 +214,7 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
             batch.page = page
         page = batch.page
         stage = "검색창 입력 및 첫 페이지 열기"
+        say(f"검색 직전 기기: {device}")
         response = submit_keyword(page, keyword, host)
         if response and response.status in (403, 429):
             raise AccessLimited("검색 서비스 접근 제한으로 중지합니다.")
@@ -261,7 +262,7 @@ class AccessLimited(Exception):
 
 
 # 지정된 기기별로 순위를 검사하고 메인 로딩이 지연되면 검사당 한 번만 재시도
-def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일"), batch=None):
+def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일"), batch=None, say=print):
     target = document_key(url if "://" in url else "https://" + url)
     rows = []
     retried = False
@@ -272,7 +273,7 @@ def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, d
             try:
                 with (nullcontext(batch) if batch is not None else BrowserBatch()) as current:
                     rows.append(search_device(launch_browser, keyword, target, device, profile,
-                                              tether, log_ip, batch=current))
+                                              tether, log_ip, batch=current, say=say))
                 break
             except SlowLoad:
                 if retried:
@@ -335,7 +336,7 @@ def run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batc
             if tether and batch.page is None:
                 tether.renew()
             report = search(launch_browser, job["keyword"], job["url"], job.get("mobileProfile"),
-                            tether, before_launch, devices=(job["device"],), batch=batch)
+                            tether, before_launch, devices=(job["device"],), batch=batch, say=say)
         except AccessLimited as error:
             limited = True
             report = {"error": str(error)[:200], "rows": []}
