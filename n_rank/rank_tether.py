@@ -3,7 +3,9 @@ from ipaddress import IPv4Address
 import re
 import shutil
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 import requests
 
@@ -43,7 +45,9 @@ def public_ip():
 class Tether:
     def __init__(self, say, stop):
         self.say, self.stop = say, stop
-        self.adb = shutil.which("adb")
+        entry = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__)
+        portable_adb = entry.parent / "platform-tools" / "adb.exe"
+        self.adb = str(portable_adb) if portable_adb.is_file() else shutil.which("adb")
         if not self.adb:
             raise RuntimeError("ADB를 찾을 수 없습니다. platform-tools 설치를 확인하세요.")
         devices = [s.split() for s in command(self.adb, "devices", "-l").splitlines()

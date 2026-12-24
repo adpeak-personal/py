@@ -1,6 +1,7 @@
 """Standalone rank worker settings and admin session."""
 from dataclasses import dataclass, field
 import json
+import sys
 from pathlib import Path
 import requests
 
@@ -13,7 +14,8 @@ class Settings:
 
     @classmethod
     def load(cls):
-        path = Path(__file__).with_name("settings.json")
+        entry = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__)
+        path = entry.with_name("settings.json")
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         for name in ("api_base", "admin_email", "admin_password"):
             if not isinstance(data.get(name), str) or not data[name].strip():

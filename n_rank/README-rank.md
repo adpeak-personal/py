@@ -1,5 +1,15 @@
 # 네이버 순위 검사
 
+## Windows EXE로 실행
+
+1. `NRank.exe`와 `settings.sample.json`을 같은 폴더에 둡니다.
+2. `settings.sample.json`을 `settings.json`으로 복사하고 찍고 운영진 로그인 정보를 입력합니다.
+3. Google Chrome이 설치된 Windows PC에서 `NRank.exe`를 실행합니다.
+
+EXE 실행에는 Python 설치가 필요 없습니다. USB 테더링 옵션을 쓸 때는 ADB가 필요합니다. EXE 옆에 `platform-tools` 폴더를 두거나 ADB를 Windows PATH에 추가합니다. 직접 빌드하려면 소스 폴더에서 `setup_rank.cmd` 실행 후 `build_rank.cmd`를 실행합니다.
+
+## 소스에서 실행
+
 이 폴더의 start_rank.cmd를 실행하고 시작을 누르면 운영진 계정으로 로그인합니다. Python과 Chrome이 설치된 새 PC에서는 setup_rank.cmd를 먼저 실행하고 settings.sample.json을 settings.json으로 복사해 로그인 정보를 입력하세요. settings.json은 평문이므로 공유하지 마세요.
 ## 브라우저당 키워드 수
 
