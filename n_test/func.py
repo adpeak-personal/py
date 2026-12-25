@@ -9,31 +9,58 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 
+from contextlib import suppress
+from playwright.sync_api import Error as BrowserError
+from pygetwindow import PyGetWindowException
+
+
+def _raise_window(window):
+    """작업 창을 복원하고 잠시 맨 위에 표시한 뒤 기존 항상 위 설정을 유지한다."""
+    from ctypes import WinDLL, wintypes as wt
+    user = WinDLL("user32", use_last_error=True)
+    hwnd = wt.HWND(window._hWnd)
+    if user.IsIconic(hwnd):
+        user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
+        return
+    user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, wt.INT, wt.INT, wt.INT, wt.INT, wt.UINT]
+    flags = 0x0001 | 0x0002 | 0x0010 | 0x0200  # 크기·좌표·소유 창 순서 유지
+    pinned = user.GetWindowLongW(hwnd, -20) & 0x0008  # WS_EX_TOPMOST
+    raised = False
+    try:
+        if not pinned:
+            raised = user.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)
+        user.BringWindowToTop(hwnd)
+        user.SetForegroundWindow(hwnd)
+    finally:
+        if raised:
+            user.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)
+
+
 def _foreground_browser_window(page, pg):
-    marker = f"n_test-{uuid4().hex}"
+    """작업 탭을 선택하고 표시 제목으로 정확히 일치하는 창만 활성화한다."""
+    if page.is_closed():
+        return None
+    marker = f"rank-{uuid4().hex}"
     title = page.title()
-    page.evaluate("title => { document.title = title; }", marker)
     try:
         page.bring_to_front()
-        deadline = monotonic() + 2
-        while monotonic() < deadline:
+        page.evaluate("title => { document.title = title; }", marker)
+        for attempt in range(20):
             windows = pg.getWindowsWithTitle(marker)
             if len(windows) == 1:
                 window = windows[0]
-                if window.isMinimized:
-                    window.restore()
-                if not window.isActive:
-                    try:
-                        window.activate()
-                    except Exception as error:
-                        if not window.isActive:
-                            raise RuntimeError("작업 중인 Chrome 창을 앞으로 가져오지 못했습니다.") from error
-                if window.isActive:
-                    return window
+                if not window.isMinimized and window.isActive:
+                    if page.evaluate("document.hasFocus() && !document.hidden"):
+                        return window
+                if attempt % 4 == 0 and marker in window.title:
+                    _raise_window(window)
+                    page.bring_to_front()
             page.wait_for_timeout(100)
-        raise RuntimeError("화면에 표시된 작업 중인 Chrome 창을 찾지 못했습니다.")
+        return None
     finally:
-        page.evaluate("title => { document.title = title; }", title)
+        with suppress(BrowserError):
+            page.evaluate("([id, old]) => { if (document.title === id) document.title = old; }",
+                          [marker, title])
 
 
 def scroll_from_center(page, seconds):
@@ -51,18 +78,24 @@ def scroll_from_center(page, seconds):
 
     if seconds == 0:
         return
-    window = _foreground_browser_window(page, pg)
-    pg.moveTo(*window.center, duration=0.35)
-    end = monotonic() + seconds
-    while (remaining := end - monotonic()) > 0:
-        x, y = pg.position()
-        if not window.isActive or not (window.left <= x < window.right and window.top <= y < window.bottom):
-            raise RuntimeError("Chrome 창에서 포커스나 마우스가 벗어나 스크롤을 중지했습니다.")
-        # On Windows PyAutoGUI passes the raw wheel delta: 120 units per notch.
-        pg.scroll(-120 * random.randint(1, 3))
-        remaining = end - monotonic()
-        if remaining > 0:
-            page.wait_for_timeout(min(random.uniform(2, 4), remaining) * 1000)
+    try:
+        window = _foreground_browser_window(page, pg)
+        if window is None or not window.isActive:
+            return
+        pg.moveTo(*window.center, duration=0.35)
+        end = monotonic() + seconds
+        while (remaining := end - monotonic()) > 0:
+            x, y = pg.position()
+            if not window.isActive or not (window.left <= x < window.right and window.top <= y < window.bottom):
+                return
+            # On Windows PyAutoGUI passes the raw wheel delta: 120 units per notch.
+            pg.scroll(-120 * random.randint(1, 3))
+            remaining = end - monotonic()
+            if remaining > 0:
+                page.wait_for_timeout(min(random.uniform(2, 4), remaining) * 1000)
+    except (PyGetWindowException, OSError, BrowserError):
+        # 창 전환·종료 중의 선택적 스크롤 실패는 검사 결과에 영향을 주지 않는다.
+        return
 
 
 def click_search_result_and_back(page, seconds=10, *, timeout_ms=15000):

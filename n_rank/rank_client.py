@@ -16,6 +16,8 @@ class Settings:
     def load(cls):
         entry = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__)
         path = entry.with_name("settings.json")
+        if not path.is_file():
+            raise ValueError(f"실행 파일과 같은 폴더에 settings.json을 넣어 주세요. ({path})")
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         for name in ("api_base", "admin_email", "admin_password"):
             if not isinstance(data.get(name), str) or not data[name].strip():

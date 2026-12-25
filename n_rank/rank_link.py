@@ -52,11 +52,12 @@ def classify(page, code, expected, document_key, deadline):
     if not code or not 200 <= code < 300:
         return "unknown"
     final = document_key(page.url)
-    if expected[0] != final[0] or (expected[1] and expected != final):
+    if expected != final:
         return "unknown"
     if frame.locator('input[type="password"]:visible').count():
         return "login"
-    is_post = expected[0] in ("blog.naver.com", "cafe.naver.com") and expected[1]
+    parts = urlsplit(expected)
+    is_post = parts.hostname in ("blog.naver.com", "m.blog.naver.com", "cafe.naver.com", "m.cafe.naver.com") and parts.path != "/"
     selector = ".se-main-container, #postViewArea, .post-view, .ArticleContentBox, .ContentRenderer, article"
     if not is_post:
         selector += ", main, [role=main], #content, #contents"
@@ -92,6 +93,7 @@ def check_link(page, anchor, href, document_key, timeout_ms=12000):
         if request.is_navigation_request() and request.url == href:
             result["status"] = "failed"
 
+    target = None
     try:
         parts = urlsplit(href)
         if parts.scheme not in ("https", "http") or parts.username or parts.password:
@@ -125,15 +127,14 @@ def check_link(page, anchor, href, document_key, timeout_ms=12000):
             page.wait_for_timeout(200)
         else:
             result["status"] = "unknown" if result.get("httpStatus") else "timeout"
+        if target is not None and not target.is_closed() and target.url not in ("about:blank", original):
+            scroll_from_center(target, seconds=[15, 22])
     except BrowserTimeout:
         result["status"] = "timeout"
     except BrowserError:
         result["status"] = notice(dialogs[-1]) if dialogs else "failed"
         result["status"] = result["status"] or "unknown"
     finally:
-        
-        scroll_from_center(target, seconds=[10, 15])
-        
         for source, event, handler in ((page, "popup", on_popup),
                                        (context, "response", on_response),
                                        (context, "requestfailed", on_failure),

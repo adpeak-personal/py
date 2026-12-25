@@ -10,7 +10,7 @@ from rank_tether import Tether, public_ip
 from playwright.sync_api import sync_playwright
 
 from rank_client import Settings, Zzikko
-from rank_runner import confirm_browser, watch_queue
+from rank_runner import confirm_browser, retry_connection, watch_queue
 
 
 # 시작 전에 키워드 수 범위를 검사
@@ -112,7 +112,8 @@ class RankWindow:
             settings = Settings.load()
             client = Zzikko(settings)
             with client.session, sync_playwright() as playwright:
-                client.login()
+                retry_connection(client.session, client.login, stage="찍고 로그인 중",
+                                 say=self.messages.put, stop=self.stop_event, max_attempts=3)
                 if self.stop_event.is_set():
                     return
                 launch_browser = partial(playwright.chromium.launch, channel="chrome", headless=False)

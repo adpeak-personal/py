@@ -12,7 +12,7 @@ import socket
 from uuid import uuid4
 from functools import partial
 from threading import Event, Thread
-from urllib.parse import urljoin, parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import urljoin, parse_qs, urlsplit
 
 import requests
 
@@ -74,7 +74,8 @@ def click_search_result_and_back(page, seconds=10, *, timeout_ms=15000):
         link.click(timeout=timeout_ms)
         page.wait_for_url(lambda url: url != results_url, wait_until="domcontentloaded", timeout=timeout_ms)
         visited = page.url
-        scroll_from_center(page, seconds)
+        # scroll_from_center(page, seconds)
+        scroll_from_center(page, seconds=[15, 22])
         return visited
     finally:
         if page.url != results_url:
@@ -124,8 +125,8 @@ def click_news_and_back(page, *, timeout_ms=15000):
             visited_ids.add(article_id)
             visited.append(page.url)
 
-            scroll_from_center(page, 10)
-            # scroll_from_center(page, [22, 35])
+            # scroll_from_center(page, 10)
+            scroll_from_center(page, seconds=[15, 22])
             if len(visited) < 3:
                 page.go_back(wait_until="domcontentloaded", timeout=timeout_ms)
                 links.first.wait_for(state="visible", timeout=timeout_ms)
@@ -142,19 +143,10 @@ def click_news_and_back(page, *, timeout_ms=15000):
 
 # 등록한 URL과 검색 결과 링크가 같은 문서인지 비교할 수 있도록 주소를 정리
 def document_key(url):
-    parts = urlsplit(url)
-    host = re.sub(r"^(www\.|m\.)", "", parts.hostname or "")
-    path = unquote(parts.path).rstrip("/")
-    query = parse_qs(parts.query)
-    if host == "blog.naver.com" and path.lower() == "/postview.naver":
-        blog = query.get("blogId", [""])[0]
-        post = query.get("logNo", [""])[0]
-        if blog and post:
-            path = f"/{blog}/{post}"
-            query = {}
-    if host in {"blog.naver.com", "cafe.naver.com"} and re.fullmatch(r"/[^/]+/\d+", path):
-        return host, path, ""
-    return host, path, urlencode(sorted(query.items()), doseq=True)
+    # 브라우저가 도메인 뒤에 자동으로 붙이는 루트 슬래시만 허용한다.
+    if re.fullmatch(r"https?://[^/?#]+", url):
+        return url + "/"
+    return url
 
 
 # 크롬 실행 전에 현재 공인 IP를 로그와 팝업에 표시하고 사용자 확인을 기다림
@@ -355,9 +347,7 @@ def search_device(launch_browser, keyword, target, device, profile, tether=None,
                     documents.setdefault(document_key(href), (index, href))
             report.update(page=number, count=len(documents))
             for position, key in enumerate(documents, 1):
-                if key[0] == target[0] and (not target[1] or key[1] == target[1]) and (
-                    not target[2] or key[2] == target[2]
-                ):
+                if key == target:
                     report.update(position=position, link=page.url)
                     index, href = documents[key]
                     # 링크 확인 오류로 이미 찾은 순위가 실패 처리되지 않도록 분리
@@ -430,20 +420,38 @@ def api(session, base, path, payload, login=None):
     return response.json()
 
 
-def retry_rank_request(session, base, path, payload, login, *, stage, say, stop=None):
+# 끊어진 연결 풀만 비우고 로그인 쿠키와 작업 요청 ID·저장 토큰은 유지한다.
+def retry_connection(session, send, *, stage, say, stop=None, max_attempts=None):
     say(stage)
     attempt, delay = 1, 2
     while True:
         try:
-            return api(session, base, path, payload, login)
-        except requests.exceptions.Timeout:
-            say(f"{stage} · 응답 시간 초과 {attempt}회 · {delay}초 후 재시도")
+            result = send()
+        except (requests.exceptions.SSLError, requests.exceptions.ProxyError):
+            raise
+        except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
+            reason = "응답 시간 초과" if isinstance(error, requests.Timeout) else "연결 끊김"
+            if "10054" in str(error):
+                reason += " (10054)"
+            session.close()
+            if max_attempts and attempt >= max_attempts:
+                raise ZzikkoError(f"{stage} · {reason} · {attempt}회 실패") from error
+            say(f"{stage} · {reason} {attempt}회 · {delay}초 후 재시도")
             if stop is None:
                 time.sleep(delay)
             elif stop.wait(delay):
                 return None
             attempt += 1
             delay = min(delay * 2, 10)
+        else:
+            if attempt > 1:
+                say(f"{stage} · 연결 복구 완료")
+            return result
+
+
+def retry_rank_request(session, base, path, payload, login, *, stage, say, stop=None):
+    return retry_connection(session, lambda: api(session, base, path, payload, login),
+                            stage=stage, say=say, stop=stop)
 
 
 def request_next_job(session, base, claim, login, say, stop):
@@ -613,7 +621,7 @@ def main():
         session = client.session
         login = client.login
         try:
-            login()
+            retry_connection(session, login, stage="찍고 로그인 중", say=print, max_attempts=3)
         except (requests.RequestException, ZzikkoError) as error:
             parser.exit(1, f"{error}\n")
 
