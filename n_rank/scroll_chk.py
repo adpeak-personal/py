@@ -74,21 +74,36 @@ def scroll_from_center(page, seconds):
 
     if seconds == 0:
         return
-    try:
-        window = _foreground_browser_window(page, pg)
-        if window is None or not window.isActive:
+
+    end = time.monotonic() + seconds
+    window = None
+    while time.monotonic() < end:
+        if page.is_closed():
             return
-        pg.moveTo(*window.center, duration=0.35)
-        end = time.monotonic() + seconds
-        while (remaining := end - time.monotonic()) > 0:
-            x, y = pg.position()
-            if not window.isActive or not (window.left <= x < window.right and window.top <= y < window.bottom):
-                return
-            # On Windows PyAutoGUI passes the raw wheel delta: 120 units per notch.
-            pg.scroll(-120 * random.randint(1, 3))
-            remaining = end - time.monotonic()
-            if remaining > 0:
-                page.wait_for_timeout(min(random.uniform(2, 4), remaining) * 1000)
-    except (PyGetWindowException, OSError, BrowserError):
-        # 창 전환·종료 중의 선택적 스크롤 실패는 검사 결과에 영향을 주지 않는다.
-        return
+        delay = 0.5
+        try:
+            # 최초 진입 또는 포커스 유실 시 작업 탭과 창을 다시 확인한다.
+            reacquire = window is None or window.isMinimized or not window.isActive
+            if reacquire:
+                window = _foreground_browser_window(page, pg)
+            if window is not None and window.isActive and time.monotonic() < end:
+                x, y = pg.position()
+                if reacquire or not (window.left <= x < window.right and window.top <= y < window.bottom):
+                    pg.moveTo(*window.center, duration=0.35)
+
+                # 이동 도중 다른 탭이나 창으로 전환되면 휠 입력을 보내지 않는다.
+                x, y = pg.position()
+                if (window.left <= x < window.right and window.top <= y < window.bottom
+                        and page.evaluate("document.hasFocus() && !document.hidden")
+                        and window.isActive and time.monotonic() < end):
+                    pg.scroll(-120 * random.randint(1, 3))
+                    delay = random.uniform(2, 4)
+                else:
+                    window = None
+        except (PyGetWindowException, OSError, BrowserError):
+            # 창 핸들 변경, 탭 이동 등 일시 오류는 남은 시간 안에 재시도한다.
+            window = None
+
+        remaining = end - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(delay, remaining))
