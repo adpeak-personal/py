@@ -7,9 +7,10 @@ import tkinter as tk
 from tkinter import scrolledtext, ttk, messagebox
 from rank_tether import Tether, public_ip
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as BrowserError, sync_playwright
+from pyautogui import FailSafeException
 
-from rank_client import Settings, Zzikko
+from rank_client import Settings, Zzikko, ZzikkoError
 from rank_runner import confirm_browser, retry_connection, watch_queue
 
 
@@ -26,6 +27,21 @@ def batch_range(low, high):
     if low > high:
         raise ValueError("최소 개수는 최대 개수보다 클 수 없습니다.")
     return low, high
+
+
+RESTART_SECONDS = 30
+
+
+class BrowserLaunchFailed(Exception):
+    pass
+
+
+# Chrome을 열지 못하면 배정된 작업을 계속 실패 처리하지 않고 Playwright부터 다시 시작한다.
+def open_chrome(playwright, **options):
+    try:
+        return playwright.chromium.launch(channel="chrome", headless=False, **options)
+    except BrowserError as error:
+        raise BrowserLaunchFailed(str(error).splitlines()[0][:200]) from error
 
 
 class RankWindow:
@@ -110,22 +126,37 @@ class RankWindow:
         try:
             tether = Tether(self.messages.put, self.stop_event) if use_tether else None
             settings = Settings.load()
-            client = Zzikko(settings)
-            with client.session, sync_playwright() as playwright:
-                retry_connection(client.session, client.login, stage="찍고 로그인 중",
-                                 say=self.messages.put, stop=self.stop_event, max_attempts=3)
-                if self.stop_event.is_set():
-                    return
-                launch_browser = partial(playwright.chromium.launch, channel="chrome", headless=False)
-                self.log_ip()
-                self.messages.put("서버 연결 완료. 검사 작업을 기다리는 중입니다.")
-                watch_queue(
-                    launch_browser, settings.api_base, client.session, None, client.login,
-                    stop=self.stop_event, say=self.messages.put, tether=tether, max_jobs=self.max_jobs, batch_limits=limits,
-                    log_ip=partial(confirm_browser, log_ip=self.log_ip, stop_event=self.stop_event, tether=tether),
-                )
         except Exception as error:
             self.messages.put(f"작업기 오류: {error}")
+            return
+        while not self.stop_event.is_set():
+            try:
+                self.work(settings, tether, limits)
+                return
+            except (ZzikkoError, FailSafeException) as error:
+                # 로그인·권한·서버 주소 문제나 마우스 비상 정지는 사람이 확인해야 한다.
+                self.messages.put(f"작업기 오류: {error}")
+                return
+            except Exception as error:
+                self.messages.put(f"예상하지 못한 오류 · {type(error).__name__}: {error} · "
+                                  f"{RESTART_SECONDS}초 후 자동으로 다시 시작합니다.")
+                self.stop_event.wait(RESTART_SECONDS)
+
+    def work(self, settings, tether, limits):
+        client = Zzikko(settings)
+        with client.session, sync_playwright() as playwright:
+            retry_connection(client.session, client.login, stage="찍고 로그인 중",
+                             say=self.messages.put, stop=self.stop_event)
+            if self.stop_event.is_set():
+                return
+            launch_browser = partial(open_chrome, playwright)
+            self.log_ip()
+            self.messages.put("서버 연결 완료. 검사 작업을 기다리는 중입니다.")
+            watch_queue(
+                launch_browser, settings.api_base, client.session, None, client.login,
+                stop=self.stop_event, say=self.messages.put, tether=tether, max_jobs=self.max_jobs, batch_limits=limits,
+                log_ip=partial(confirm_browser, log_ip=self.log_ip, stop_event=self.stop_event, tether=tether),
+            )
 
     def stop(self):
         self.stop_event.set()

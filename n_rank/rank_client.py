@@ -29,6 +29,15 @@ class ZzikkoError(RuntimeError):
     pass
 
 
+class ServerBusy(ZzikkoError):
+    """서버 재시작·배포처럼 기다리면 풀리는 오류. 같은 요청을 다시 보낸다."""
+
+
+def raise_if_busy(response):
+    if response.status_code >= 500 or response.status_code in (408, 429):
+        raise ServerBusy(f"서버 일시 오류 ({response.status_code})")
+
+
 class Zzikko:
     def __init__(self, settings):
         self.settings = settings
@@ -42,6 +51,7 @@ class Zzikko:
             json={"email": s.admin_email, "password": s.admin_password},
             timeout=20, allow_redirects=False,
         )
+        raise_if_busy(response)
         if response.status_code != 200:
             raise ZzikkoError(f"찍고 로그인 실패 ({response.status_code})")
         if response.json().get("role") != "운영진" or not self.session.cookies.get("zzikko_session"):

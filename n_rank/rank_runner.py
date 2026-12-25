@@ -18,7 +18,7 @@ import requests
 
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
-from rank_client import Settings, Zzikko, ZzikkoError
+from rank_client import ServerBusy, Settings, Zzikko, ZzikkoError, raise_if_busy
 from rank_link import LABELS, check_link
 
 MAX_PAGES = 9
@@ -277,6 +277,13 @@ def submit_keyword(page, keyword, host):
 class BrowserBatch(ExitStack):
     page = None
 
+    # 이미 죽은 브라우저를 닫다가 난 오류로 작업기 전체가 멈추지 않게 한다.
+    def __exit__(self, *details):
+        try:
+            return super().__exit__(*details)
+        except BrowserError:
+            return False
+
 
 # PC 또는 모바일 한 기기에서 키워드를 검색하고 대상 URL의 페이지와 순위를 기록
 def search_device(launch_browser, keyword, target, device, profile, tether=None, log_ip=None, *, batch, say=print):
@@ -383,6 +390,10 @@ class AccessLimited(Exception):
     pass
 
 
+class TaskRejected(ZzikkoError):
+    """만료됐거나 이미 끝난 작업. 이 작업만 버리고 다음 작업으로 넘어간다."""
+
+
 # 지정된 기기별로 순위를 검사하고 메인 로딩이 지연되면 검사당 한 번만 재시도
 def search(launch_browser, keyword, url, profile, tether=None, log_ip=None, *, devices=("PC", "모바일"), batch=None, say=print):
     target = document_key(url if "://" in url else "https://" + url)
@@ -413,6 +424,13 @@ def api(session, base, path, payload, login=None):
     if response.status_code == 401 and login:
         login()
         response = session.post(url, json=payload, timeout=20, allow_redirects=False)
+    raise_if_busy(response)
+    if response.status_code == 400:
+        try:
+            message = response.json()["message"]
+        except (ValueError, KeyError, TypeError):
+            message = "요청 거절"
+        raise TaskRejected(f"{message} (400)")
     if response.status_code == 404 and path.startswith("/runner/v2/"):
         raise ZzikkoError("기기별 배정 API가 없습니다. 서버 주소와 배포 버전을 확인하세요.")
     if response.status_code != 200:
@@ -427,10 +445,18 @@ def retry_connection(session, send, *, stage, say, stop=None, max_attempts=None)
     while True:
         try:
             result = send()
-        except (requests.exceptions.SSLError, requests.exceptions.ProxyError):
-            raise
-        except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
-            reason = "응답 시간 초과" if isinstance(error, requests.Timeout) else "연결 끊김"
+        except (ServerBusy, requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.JSONDecodeError) as error:
+            if isinstance(error, ServerBusy):
+                reason = str(error)
+            elif isinstance(error, requests.exceptions.JSONDecodeError):
+                reason = "서버 응답 형식 오류"
+            elif isinstance(error, requests.exceptions.SSLError):
+                reason = "보안 연결 실패"
+            elif isinstance(error, requests.Timeout):
+                reason = "응답 시간 초과"
+            else:
+                reason = "연결 끊김"
             if "10054" in str(error):
                 reason += " (10054)"
             session.close()
@@ -454,10 +480,20 @@ def retry_rank_request(session, base, path, payload, login, *, stage, say, stop=
                             stage=stage, say=say, stop=stop)
 
 
+# 재시도 중에 배정이 만료되면 새 요청 ID로 다시 받고, 묶음 이어받기였다면 묶음만 끝낸다.
 def request_next_job(session, base, claim, login, say, stop):
-    request = dict(claim, requestId=str(uuid4()))
-    return retry_rank_request(session, base, "/runner/v2/claim", request, login,
-                              stage="다음 작업 받는 중", say=say, stop=stop)
+    while True:
+        request = dict(claim, requestId=str(uuid4()))
+        try:
+            return retry_rank_request(session, base, "/runner/v2/claim", request, login,
+                                      stage="다음 작업 받는 중", say=say, stop=stop)
+        except TaskRejected as error:
+            if "continuation" in claim:
+                say(f"작업 배정 거절 · {error}")
+                return {"item": None}
+            say(f"작업 배정 거절 · {error} · 10초 후 다시 요청")
+            if stop.wait(10):
+                return None
 
 
 # 검사 중 30초마다 서버에 연결 상태를 알려 작업 점유를 연장하고 만료 여부를 확인
@@ -502,10 +538,11 @@ def run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batc
         except AccessLimited as error:
             limited = True
             report = {"error": str(error)[:200], "rows": []}
-        except (RuntimeError, BrowserError, OSError) as error:
+        except (RuntimeError, BrowserError, OSError, ValueError) as error:
             report = {"error": str(error)[:200] or type(error).__name__, "rows": []}
-        if lost.is_set():
-            raise ZzikkoError("점유 만료로 검사를 중지합니다.")
+        # 접근 제한은 점유가 만료됐어도 호출한 쪽에서 반드시 멈추도록 그대로 돌려준다.
+        if lost.is_set() and not limited:
+            raise TaskRejected("점유 만료")
         return {"token": job["token"], "report": report, "limited": limited,
                 "cancelled": not limited and stop.is_set() and bool(report["error"])}
     finally:
@@ -542,9 +579,18 @@ def watch_queue(launch_browser, base, session, device, login=None, *, once=False
             with BrowserBatch() as batch:
                 for index in range(limit):
                     say(f"[{index + 1}/{limit}] 라운드 {job['round']} · #{job['id']} · {job['keyword']} · {job['device']} 검사 중")
-                    payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batch)
-                    saved = retry_rank_request(session, base, f"/runner/v2/{job['id']}/result", payload, login,
-                                               stage=f"결과 저장 중 #{job['id']}", say=say, stop=stop)
+                    payload = None
+                    try:
+                        payload = run_task(launch_browser, base, session, job, stop, say, tether, log_ip, batch)
+                        saved = retry_rank_request(session, base, f"/runner/v2/{job['id']}/result", payload, login,
+                                                   stage=f"결과 저장 중 #{job['id']}", say=say, stop=stop)
+                    except TaskRejected as error:
+                        say(f"#{job['id']} 결과를 저장하지 못했습니다 · {error}")
+                        if payload and payload["limited"]:
+                            say(payload["report"]["error"])
+                            return
+                        say("서버가 이 작업을 다시 배정합니다. 다음 작업으로 넘어갑니다.")
+                        break
                     if saved is None:
                         say(f"결과 저장 확인 중지 #{job['id']} · 서버 저장 여부를 확인하지 못했습니다.")
                         return
