@@ -919,10 +919,15 @@ def write_post(
         return False
     human.rest(0.6, 1.2)
 
+    after_image = False
     for kind, value in blocks:
         if kind == "text":
             log(f"     글을 적습니다: {value[:20]}...")
             if not _type(page, frame, value, "본문", log):
+                return False
+            # 사진 바로 뒤의 글이 사진 설명 칸에 들어갔으면 그대로 발행하지 않는다
+            if after_image and frame.locator(IMAGE_BLOCK).filter(has_text=value).count():
+                log("     글이 본문이 아니라 사진 설명 칸에 들어갔습니다")
                 return False
             _center(page, frame, log)
             _key(page, "Enter")  # 옛 프로그램도 한 줄 적고 엔터를 쳤다
@@ -942,6 +947,7 @@ def write_post(
         else:
             log(f"     모르는 종류입니다: {kind}")
             return False
+        after_image = kind == "image"
 
     log("     다 적었습니다")
     return True
