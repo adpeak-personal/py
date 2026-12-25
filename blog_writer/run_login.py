@@ -380,8 +380,11 @@ def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> dict | 
                 sections.append({"text": draft["middle"]})
             sections.extend(draft.get("details", []))
             sections.append({"text": draft["outro"]})
+            # 글 맨 앞 제목 이미지. 못 받으면 여기서 멈춘다 — 빠진 채로 발행하지 않는다
+            cover = Path(folder) / f"{time.strftime('%m%d-%H%M%S')}-s{profile.skin}-00-제목.png"
+            cover.write_bytes(api.draft_cover(draft))
             cards = {}
-            blocks = []
+            blocks = [("image", "cover")]
             for index, section in enumerate(sections):
                 blocks.extend(("text", line) for line in section["text"].splitlines() if line.strip())
                 if "card" in section:
@@ -397,6 +400,7 @@ def _write_queued_draft(api: Zzikko, profile: Profile, editor, frame) -> dict | 
             # 카드용 Playwright는 편집기와 별도 스레드에서 실행한다.
             with ThreadPoolExecutor(max_workers=1) as executor:
                 images = executor.submit(_draft_cards, cards, Path(folder), profile.skin).result()
+            images["cover"] = cover
             done = write_post(editor, frame, draft["title"], blocks, images, log=say, missed=missed)
     finally:
         if not done:

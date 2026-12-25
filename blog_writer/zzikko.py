@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import time
+
 import requests
 
 if __package__:
@@ -138,6 +140,25 @@ class Zzikko:
         )
         if not res.ok:
             raise ZzikkoError(f"원고 상태를 저장하지 못했습니다({res.status_code}): {self._message(res)}")
+
+    def draft_cover(self, draft: dict) -> bytes:
+        """원고의 제목 이미지(PNG). 어드민 미리보기에 뜨는 것과 **같은 그림**이다.
+
+        그리는 건 찍고 화면 쪽이라 `/api/v1` 이 아니라 사이트 주소로 부른다.
+        """
+        for attempt in (1, 2, 3):
+            try:
+                res = self.session.get(
+                    f"{self.settings.api_base}/admin/blog/drafts/{draft['id']}/cover.png", timeout=30
+                )
+                if res.ok and res.content.startswith(b"\x89PNG"):
+                    return res.content
+                reason = str(res.status_code)
+            except requests.RequestException as error:
+                reason = type(error).__name__
+            if attempt < 3:
+                time.sleep(2)
+        raise ZzikkoError(f"원고의 제목 이미지를 받지 못했습니다({reason})")
 
     def unapprove_draft(self, draft: dict) -> None:
         """'작성 대기' 를 '승인 대기' 로 거둔다. 사람이 다시 승인하기 전에는 안 내려온다."""
